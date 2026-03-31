@@ -381,6 +381,15 @@ class ZapiClient(BaseClient):
         except Exception as e:
             raise NaApiError(message=e)
 
+        if response.status_code == 401:
+            raise NaApiError('EAUTHENTICATION',
+                             'Authentication failed. Verify netapp_login and '
+                             'netapp_password in the driver configuration.')
+        elif not response.ok:
+            raise NaApiError(str(response.status_code),
+                             'ONTAP API request failed with HTTP %s.' %
+                             response.status_code)
+
         response_xml = response.text
         response_element = self._get_result(
             bytes(bytearray(response_xml, encoding='utf-8')))
@@ -569,6 +578,11 @@ class RestClient(BaseClient):
             raise exception.StorageCommunicationException(str(e))
         except Exception as e:
             raise NaApiError(message=e)
+
+        if response.status_code == 401:
+            raise NaApiError('EAUTHENTICATION',
+                             'Authentication failed. Verify netapp_login and '
+                             'netapp_password in the driver configuration.')
 
         response = (
             jsonutils.loads(response.content) if response.content else None)

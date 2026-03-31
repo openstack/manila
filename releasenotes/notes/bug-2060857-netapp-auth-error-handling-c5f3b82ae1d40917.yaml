@@ -1,0 +1,11 @@
+---
+fixes:
+  - |
+    `Bug #2060857 <https://bugs.launchpad.net/manila/+bug/2060857>`_:
+    Fixed the NetApp driver to report a clear error when it cannot
+    authenticate with the storage system. Before, a failed login (for
+    example, with a password that has special characters) caused an
+    unclear error. Now the error tells administrators to check the
+    ``netapp_login`` and ``netapp_password`` options. Other unexpected
+    HTTP errors from the storage system are now reported with their HTTP
+    status code.
