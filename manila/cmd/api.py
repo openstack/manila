@@ -16,38 +16,39 @@
 #    See the License for the specific language governing permissions and
 #    limitations under the License.
 
-"""Starter script for manila OS API."""
+"""Former starter script for the manila OS API.
+
+The built-in WSGI server has been removed. The ``manila-api`` console
+script is kept only so that existing deployments fail with a clear,
+actionable message instead of a traceback.
+"""
 
 import sys
 
 from oslo_config import cfg
 from oslo_log import log
-from oslo_reports import guru_meditation_report as gmr
-from oslo_reports import opts as gmr_opts
 
 from manila.common import config  # Need to register global_opts  # noqa
-from manila import service
-from manila import utils
 from manila import version
 
 CONF = cfg.CONF
+LOG = log.getLogger(__name__)
+
+REMOVED_MSG = (
+    "The built-in manila-api WSGI server has been removed. Deploy the "
+    "manila API with an external WSGI server (for example uWSGI, gunicorn "
+    "or Apache mod_wsgi) using the 'manila.wsgi.api:application' entry "
+    "point."
+)
 
 
 def main():
     log.register_options(CONF)
-    gmr_opts.set_defaults(CONF)
     CONF(sys.argv[1:], project='manila',
          version=version.version_string())
-    config.verify_share_protocols()
-    config.set_lib_defaults()
     log.setup(CONF, "manila")
-    utils.monkey_patch()
-
-    gmr.TextGuruMeditation.setup_autorun(version, conf=CONF)
-    launcher = service.process_launcher()
-    server = service.WSGIService('osapi_share')
-    launcher.launch_service(server, workers=server.workers or 1)
-    launcher.wait()
+    LOG.error(REMOVED_MSG)
+    sys.exit(1)
 
 
 if __name__ == '__main__':

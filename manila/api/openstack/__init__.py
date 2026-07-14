@@ -20,11 +20,11 @@ WSGI middleware for OpenStack API controllers.
 
 from oslo_config import cfg
 from oslo_log import log
-from oslo_service import wsgi as base_wsgi
 import routes
 
 from manila.api.openstack import wsgi
 from manila.i18n import _
+from manila.wsgi import common as base_wsgi
 
 openstack_api_opts = [
     cfg.StrOpt(

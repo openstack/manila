@@ -54,3 +54,13 @@ Finalize installation
 
       # systemctl restart manila-scheduler
       # systemctl restart manila-api
+
+   .. note::
+
+      The ``manila-api`` service must run behind an external WSGI server
+      such as uWSGI, gunicorn or Apache mod_wsgi, using the
+      ``manila.wsgi.api:application`` entry point. The built-in WSGI
+      server has been removed, and running the ``manila-api`` command
+      directly exits with an error. Make sure the ``manila-api`` service
+      provided by your distribution runs the API through a WSGI server.
+      See :doc:`/contributor/apache-httpd` for deployment examples.

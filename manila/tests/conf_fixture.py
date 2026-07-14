@@ -17,7 +17,6 @@
 import os
 
 from oslo_policy import opts
-from oslo_service import wsgi
 
 # some of these are imported for their side-effects
 from manila.api import openstack  # noqa
@@ -41,7 +40,6 @@ def set_defaults(conf):
     _safe_set_of_opts(conf, 'service_instance_user', 'fake_user')
     _API_PASTE_PATH = os.path.abspath(os.path.join(CONF.state_path,
                                                    'etc/manila/api-paste.ini'))
-    wsgi.register_opts(conf)
     _safe_set_of_opts(conf, 'api_paste_config', _API_PASTE_PATH)
     # we use "fake" and "openstack" as project ID in a number of tests
     _safe_set_of_opts(conf, 'project_id_regex', r"[0-9a-fopnstk\-]+")

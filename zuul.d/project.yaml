@@ -30,8 +30,6 @@
         - manila-rally-ss:
             voting: false
         - manila-tox-bandit
-        - manila-tox-py3-eventlet:
-            voting: false
         # Test OpenAPI spec generation.
         - codegenerator-openapi-shared-file-system-tips-with-api-ref:
             voting: false
@@ -94,12 +92,3 @@
     vars:
       tox_envlist: bandit
     irrelevant-files: *irrelevant-files
-
-- job:
-    name: manila-tox-py3-eventlet
-    parent: openstack-tox-py314
-    description: |
-      Run unit tests with the legacy eventlet backend
-      (OS_MANILA_DISABLE_EVENTLET_PATCHING=False).
-    vars:
-      tox_envlist: py3-eventlet

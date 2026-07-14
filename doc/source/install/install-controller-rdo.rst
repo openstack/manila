@@ -55,3 +55,14 @@ Finalize installation
 
       # systemctl enable openstack-manila-api.service openstack-manila-scheduler.service
       # systemctl start openstack-manila-api.service openstack-manila-scheduler.service
+
+   .. note::
+
+      The ``manila-api`` service must run behind an external WSGI server
+      such as uWSGI, gunicorn or Apache mod_wsgi, using the
+      ``manila.wsgi.api:application`` entry point. The built-in WSGI
+      server has been removed, and running the ``manila-api`` command
+      directly exits with an error. Make sure the
+      ``openstack-manila-api`` service provided by your distribution runs
+      the API through a WSGI server.
+      See :doc:`/contributor/apache-httpd` for deployment examples.

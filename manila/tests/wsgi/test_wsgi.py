@@ -27,19 +27,19 @@ class WSGITestCase(test.TestCase):
         self.mock_object(wsgi.config, 'verify_share_protocols')
         self.mock_object(wsgi.logging, 'setup')
         self.mock_object(wsgi.rpc, 'init')
-        self.mock_object(wsgi.wsgi, 'Loader')
-        wsgi.sys.argv = ['--verbose', '--debug']
+        self.mock_object(wsgi.wsgi_common, 'Loader')
 
         result = wsgi.initialize_application()
 
         self.assertEqual(
-            wsgi.wsgi.Loader.return_value.load_app.return_value, result)
+            wsgi.wsgi_common.Loader.return_value.load_app.return_value,
+            result)
         wsgi.logging.register_options.assert_called_once_with(mock.ANY)
         wsgi.cfg.ConfigOpts.__call__.assert_called_once_with(
             mock.ANY, project="manila", version=wsgi.version.version_string())
         wsgi.config.verify_share_protocols.assert_called_once_with()
         wsgi.logging.setup.assert_called_once_with(mock.ANY, "manila")
         wsgi.rpc.init.assert_called_once_with(mock.ANY)
-        wsgi.wsgi.Loader.assert_called_once_with(mock.ANY)
-        wsgi.wsgi.Loader.return_value.load_app.assert_called_once_with(
+        wsgi.wsgi_common.Loader.assert_called_once_with(mock.ANY)
+        wsgi.wsgi_common.Loader.return_value.load_app.assert_called_once_with(
             name='osapi_share')

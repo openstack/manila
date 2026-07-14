@@ -21,6 +21,8 @@ from unittest import mock
 
 import ddt
 from oslo_config import cfg
+from oslo_service import backend as service_backend
+from oslo_service.backend import exceptions as backend_exc
 from oslo_utils import encodeutils
 from oslo_utils import timeutils
 import tenacity
@@ -150,6 +152,41 @@ class GenericUtilsTestCase(test.TestCase):
     def test_translate_string_size_to_float_negative(self, string, multiplier):
         actual = utils.translate_string_size_to_float(string, multiplier)
         self.assertIsNone(actual)
+
+
+class InitServiceBackendTestCase(test.TestCase):
+
+    def test_selects_threading(self):
+        mock_init = self.mock_object(service_backend, 'init_backend')
+        mock_log = self.mock_object(utils.LOG, 'debug')
+
+        utils.init_service_backend()
+
+        mock_init.assert_called_once_with(
+            service_backend.BackendType.THREADING)
+        mock_log.assert_not_called()
+
+    def test_threading_already_selected(self):
+        self.mock_object(service_backend, 'init_backend', mock.Mock(
+            side_effect=backend_exc.BackendAlreadySelected))
+        self.mock_object(service_backend, 'get_backend_type', mock.Mock(
+            return_value=service_backend.BackendType.THREADING))
+        mock_log = self.mock_object(utils.LOG, 'debug')
+
+        utils.init_service_backend()
+
+        mock_log.assert_not_called()
+
+    def test_other_backend_already_selected(self):
+        self.mock_object(service_backend, 'init_backend', mock.Mock(
+            side_effect=backend_exc.BackendAlreadySelected))
+        self.mock_object(service_backend, 'get_backend_type', mock.Mock(
+            return_value=service_backend.BackendType.EVENTLET))
+        mock_log = self.mock_object(utils.LOG, 'debug')
+
+        utils.init_service_backend()
+
+        self.assertEqual(1, mock_log.call_count)
 
 
 class MonkeyPatchTestCase(test.TestCase):

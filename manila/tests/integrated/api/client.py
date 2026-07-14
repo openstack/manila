@@ -12,13 +12,11 @@
 #    License for the specific language governing permissions and limitations
 #    under the License.
 
-import netaddr
 from urllib import parse
-
-import requests
 
 from oslo_log import log
 from oslo_serialization import jsonutils
+import webob
 
 LOG = log.getLogger(__name__)
 
@@ -29,7 +27,7 @@ class OpenStackApiException(Exception):
         if not message:
             message = 'Unspecified error'
 
-        if response:
+        if response is not None:
             _status = response.status_code
             _body = response.text
 
@@ -70,42 +68,42 @@ class TestOpenStackClient(object):
     """Simple OpenStack API Client.
 
     This is a really basic OpenStack API client that is under our control,
-    so we can make changes / insert hooks for testing
+    so we can make changes / insert hooks for testing.
 
+    Requests are dispatched straight to the WSGI application (the
+    paste-deployed API pipeline) rather than over a socket, since the HTTP
+    server in front of manila-api is a deployment concern.
     """
 
-    def __init__(self, auth_user, auth_key, endpoint):
+    def __init__(self, auth_user, auth_key, app, endpoint='/v2'):
         super(TestOpenStackClient, self).__init__()
         self.auth_result = None
         self.auth_user = auth_user
         self.auth_key = auth_key
+        self.app = app
         self.endpoint = endpoint
         # default project_id
         self.project_id = 'openstack'
 
-    def request(self, url, method='GET', body=None, headers=None,
-                ssl_verify=True, stream=False):
+    def request(self, url, method='GET', body=None, headers=None):
         _headers = {'Content-Type': 'application/json'}
         _headers.update(headers or {})
 
+        # Accept absolute URLs (e.g. from x-server-management-url) but only
+        # route on the path and query.
         parsed_url = parse.urlparse(url)
-        port = parsed_url.port or ''
-        hostname = parsed_url.hostname
-        if netaddr.valid_ipv6(hostname):
-            hostname = "[%s]" % hostname
-        scheme = parsed_url.scheme
-        relative_url = parsed_url.path
+        relative_url = parsed_url.path or '/'
         if parsed_url.query:
             relative_url = relative_url + "?" + parsed_url.query
         LOG.debug("Doing %(method)s on %(relative_url)s, body: %(body)s",
                   {"method": method, "relative_url": relative_url,
                    "body": body or {}})
 
-        _url = "%s://%s:%s%s" % (scheme, hostname, port, relative_url)
-
-        response = requests.request(method, _url, data=body, headers=_headers,
-                                    verify=ssl_verify, stream=stream)
-        return response
+        req = webob.Request.blank(relative_url, method=method,
+                                  headers=_headers)
+        if body is not None:
+            req.body = body.encode() if isinstance(body, str) else body
+        return req.get_response(self.app)
 
     def _authenticate(self):
         if self.auth_result:
