@@ -24,6 +24,14 @@
             required-projects: &manila_tempest_plugin_pin
               - name: openstack/manila-tempest-plugin
                 override-checkout: 2024.1-last
+            # Exclude the export-location "different project user" negative
+            # tests. This backport makes those endpoints return 404 NotFound
+            # instead of 403 Forbidden, but the pinned plugin (2024.1-last)
+            # still asserts 403. The plugin was updated to expect 404 only in
+            # versions that require Python >= 3.11, which this py3.10 branch
+            # cannot use.
+            vars:
+              tempest_exclude_regex: &export_loc_exclude '(test_(get|list)_share_export_locations?_by_different_project_user)'
         - manila-tempest-plugin-dummy-dhss-legacy
         - manila-tempest-plugin-container:
             voting: false
@@ -47,6 +55,8 @@
       jobs:
         - manila-tempest-plugin-dummy-no-dhss:
             required-projects: *manila_tempest_plugin_pin
+            vars:
+              tempest_exclude_regex: *export_loc_exclude
         - manila-tempest-plugin-dummy-dhss-legacy
         - manila-tempest-plugin-lvm:
             required-projects: *manila_tempest_plugin_pin
@@ -120,6 +130,7 @@
     parent: manila-tempest-plugin-dummy-dhss
     required-projects: *manila_tempest_plugin_pin
     vars:
+      tempest_exclude_regex: *export_loc_exclude
       devstack_local_conf:
         test-config:
           "$TEMPEST_CONFIG":

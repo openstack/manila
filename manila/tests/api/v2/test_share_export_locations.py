@@ -249,3 +249,29 @@ class ShareExportLocationsAPITest(test.TestCase):
             self.share['id'],
             index_result['export_locations'][0]['id']
         )
+
+    def test__verify_share_public_share_skips_policy_for_read(self):
+        public_share = db_utils.create_share(is_public=True)
+
+        self.controller._verify_share(
+            self.ctxt['user'], public_share['id'])
+
+        self.mock_policy_check.assert_not_called()
+
+    def test__verify_share_public_share_enforces_policy_for_modification(self):
+        public_share = db_utils.create_share(is_public=True)
+
+        self.controller._verify_share(
+            self.ctxt['user'], public_share['id'], for_modification=True)
+
+        self.mock_policy_check.assert_called_once_with(
+            self.ctxt['user'], 'share', 'get', mock.ANY, do_raise=True)
+
+    def test__verify_share_private_share_always_enforces_policy(self):
+        private_share = db_utils.create_share(is_public=False)
+
+        self.controller._verify_share(
+            self.ctxt['user'], private_share['id'])
+
+        self.mock_policy_check.assert_called_once_with(
+            self.ctxt['user'], 'share', 'get', mock.ANY, do_raise=False)
