@@ -799,6 +799,34 @@ class NetAppRestClient(object):
         }
 
     @na_utils.trace
+    def get_home_nodes_for_aggregates(self, aggregate_names):
+        """Get the home node of each aggregate with one GET request.
+
+        Returns a dict mapping aggregate name to home node name. Aggregates
+        that are not found are left out of the result.
+        """
+        if not aggregate_names:
+            return {}
+
+        try:
+            aggrs = self._get_aggregates(aggregate_names=aggregate_names,
+                                         fields='name,home_node.name')
+        except netapp_api.api.NaApiError as e:
+            if e.code == netapp_api.EREST_NOT_AUTHORIZED:
+                LOG.debug("Could not get the home nodes of aggregates %s: "
+                          "command not authorized.", aggregate_names)
+                return {}
+            else:
+                raise
+
+        home_nodes = {}
+        for aggr in aggrs:
+            home_node = aggr.get('home_node', {}).get('name')
+            if aggr.get('name') and home_node:
+                home_nodes[aggr['name']] = home_node
+        return home_nodes
+
+    @na_utils.trace
     def get_aggregate_disk_types(self, aggregate_name):
         """Get the disk type(s) of an aggregate."""
 
@@ -6926,7 +6954,26 @@ class NetAppRestClient(object):
         """Get the partner node of HA pair"""
         node_uuid = self._get_cluster_node_uuid(node_name)
         node_details = self.send_request(f'/cluster/nodes/{node_uuid}', 'get')
-        return node_details['ha']['partners'][0]['name']
+        partners = node_details.get('ha', {}).get('partners', [])
+        return partners[0]['name'] if partners else None
+
+    @na_utils.trace
+    def get_cluster_nodes_with_status_and_partner_info(self):
+        """Get all cluster nodes with HA partner name and node state."""
+        result = self.send_request(
+            '/cluster/nodes', 'get',
+            query={'fields': 'name,state,ha.partners.name'})
+        nodes = []
+        for record in result.get('records', []):
+            partners = record.get('ha', {}).get('partners', [])
+            nodes.append({
+                'name': record['name'],
+                # Keep the contract consistent with the ZAPI client: only a
+                # fully up node is eligible for new LIF placement.
+                'state': ('up' if record.get('state') == 'up' else 'down'),
+                'partner': partners[0]['name'] if partners else None,
+            })
+        return nodes
 
     @na_utils.trace
     def get_migratable_data_lif_for_node(self, node):

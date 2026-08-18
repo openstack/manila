@@ -1499,6 +1499,44 @@ class NetAppCmodeClient(client_base.NetAppBaseClient):
         }
 
     @na_utils.trace
+    def get_home_nodes_for_aggregates(self, aggregate_names):
+        """Get the home node of each aggregate with one aggr-get-iter call.
+
+        Returns a dict mapping aggregate name to home node name. Aggregates
+        that are not found are left out of the result.
+        """
+        if not aggregate_names:
+            return {}
+
+        desired_attributes = {
+            'aggr-attributes': {
+                'aggregate-name': None,
+                'aggr-ownership-attributes': {
+                    'home-name': None,
+                },
+            },
+        }
+
+        try:
+            aggrs = self._get_aggregates(aggregate_names=aggregate_names,
+                                         desired_attributes=desired_attributes)
+        except netapp_api.NaApiError as e:
+            if e.code == netapp_api.EAPINOTFOUND:
+                return {}
+            else:
+                raise
+
+        home_nodes = {}
+        for aggr in aggrs:
+            aggr_name = aggr.get_child_content('aggregate-name')
+            aggr_ownership_attrs = aggr.get_child_by_name(
+                'aggr-ownership-attributes') or netapp_api.NaElement('none')
+            home_name = aggr_ownership_attrs.get_child_content('home-name')
+            if aggr_name and home_name:
+                home_nodes[aggr_name] = home_name
+        return home_nodes
+
+    @na_utils.trace
     def get_cluster_aggregate_attributes(self, aggregate_names):
         """Calculate capacity and encryption status for one or more aggregates.
 
@@ -7617,6 +7655,62 @@ class NetAppCmodeClient(client_base.NetAppBaseClient):
         result = self.send_request('cf-get-partner', api_args)
         partner_node = result.get_child_content("partner")
         return partner_node
+
+    @na_utils.trace
+    def get_cluster_nodes_with_status_and_partner_info(self):
+        """Get all cluster nodes with HA partner name and node state."""
+        api_args = {
+            'desired-attributes': {
+                'node-details-info': {
+                    'node': None,
+                    'is-node-healthy': None,
+                },
+            },
+        }
+        result = self.send_iter_request('system-node-get-iter', api_args)
+        nodes_info_list = (result.get_child_by_name('attributes-list')
+                           or netapp_api.NaElement('none'))
+        nodes = []
+        partner_errors = {}
+        for node_info in nodes_info_list.get_children():
+            name = node_info.get_child_content('node')
+            is_healthy = node_info.get_child_content('is-node-healthy')
+            # Treat any non-healthy state (including ONTAP 'degraded') as
+            # 'down' for LIF placement. A degraded node may still serve
+            # existing data but we avoid placing new LIFs on it to ensure
+            # reliable provisioning.
+            state = 'up' if is_healthy == 'true' else 'down'
+            try:
+                partner = self.get_storage_failover_partner(name)
+            except netapp_api.NaApiError as error:
+                # A single-node cluster and an unreachable node can both make
+                # cf-get-partner fail. Defer that distinction until every
+                # node has been inspected so a healthy partner can supply the
+                # reverse relationship.
+                partner = None
+                partner_errors[name] = error
+            nodes.append({
+                'name': name,
+                'state': state,
+                'partner': partner,
+            })
+
+        reverse_partners = {
+            node['partner']: node['name']
+            for node in nodes if node['partner']
+        }
+        for node in nodes:
+            name = node['name']
+            if node['partner'] is None and name in partner_errors:
+                reverse_partner = reverse_partners.get(name)
+                if reverse_partner:
+                    node['partner'] = reverse_partner
+                elif len(nodes) > 1:
+                    # Do not misclassify an unreachable node in a multi-node
+                    # cluster as a standalone node.
+                    raise partner_errors[name]
+
+        return nodes
 
     @na_utils.trace
     def get_migratable_data_lif_for_node(self, node):

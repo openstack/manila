@@ -1057,13 +1057,28 @@ class NetAppFileStorageLibraryTestCase(test.TestCase):
         self.library.configuration.netapp_cifs_aes_encryption = False
         vserver_id = fake.NETWORK_INFO['server_id']
         vserver_name = fake.VSERVER_NAME_TEMPLATE % vserver_id
-        fake_lif_home_ports = {fake.CLUSTER_NODES[0]: 'fake_port',
-                               fake.CLUSTER_NODES[1]: 'another_fake_port'}
+        fake_lif_home_ports = {fake.CLUSTER_NODES[0]: 'fake_port'}
+        fake_ha_node_info = [
+            {'name': fake.CLUSTER_NODES[0], 'state': 'up',
+             'partner': fake.CLUSTER_NODES[1]},
+            {'name': fake.CLUSTER_NODES[1], 'state': 'up',
+             'partner': fake.CLUSTER_NODES[0]},
+        ]
 
         vserver_client = mock.Mock()
         self.mock_object(self.library._client,
                          'list_cluster_nodes',
                          mock.Mock(return_value=fake.CLUSTER_NODES))
+        self.mock_object(self.library._client,
+                         'get_cluster_nodes_with_status_and_partner_info',
+                         mock.Mock(return_value=fake_ha_node_info))
+        self.mock_object(self.library,
+                         '_get_ha_pairs_from_aggregates',
+                         mock.Mock(return_value=[
+                             (fake.CLUSTER_NODES[0], fake.CLUSTER_NODES[1])]))
+        self.mock_object(self.library,
+                         '_get_up_node_for_lif',
+                         mock.Mock(return_value=fake.CLUSTER_NODES[0]))
         self.mock_object(self.library,
                          '_get_node_data_port',
                          mock.Mock(return_value='fake_port'))
@@ -1093,8 +1108,7 @@ class NetAppFileStorageLibraryTestCase(test.TestCase):
                          '_create_vserver_admin_lif')
         self.mock_object(self.library._client,
                          'create_port_and_broadcast_domain',
-                         mock.Mock(side_effect=['fake_port',
-                                                'another_fake_port']))
+                         mock.Mock(return_value='fake_port'))
         get_ipspace_name_for_vlan_port = self.mock_object(
             self.library._client,
             'get_ipspace_name_for_vlan_port',
@@ -1139,6 +1153,88 @@ class NetAppFileStorageLibraryTestCase(test.TestCase):
             vserver_name, False, False)
         self.library._get_flexgroup_aggr_set.assert_called_once_with()
 
+    def test_create_vserver_ipspace_lookup_skips_down_node(self):
+        versions = ['fake_v1', 'fake_v2']
+        self.library.configuration.netapp_enabled_share_protocols = versions
+        self.library.configuration.netapp_cifs_aes_encryption = False
+        vserver_id = fake.NETWORK_INFO['server_id']
+        vserver_name = fake.VSERVER_NAME_TEMPLATE % vserver_id
+
+        # First node (CLUSTER_NODES[0]) is down; second (CLUSTER_NODES[1]) up
+        fake_ha_node_info = [
+            {'name': fake.CLUSTER_NODES[0], 'state': 'taken_over',
+             'partner': fake.CLUSTER_NODES[1]},
+            {'name': fake.CLUSTER_NODES[1], 'state': 'up',
+             'partner': fake.CLUSTER_NODES[0]},
+        ]
+        # _setup_network_for_vserver uses only the up node for the HA pair
+        fake_lif_home_ports = {fake.CLUSTER_NODES[1]: 'fake_port'}
+
+        vserver_client = mock.Mock()
+        self.mock_object(self.library._client,
+                         'list_cluster_nodes',
+                         mock.Mock(return_value=fake.CLUSTER_NODES))
+        self.mock_object(self.library._client,
+                         'get_cluster_nodes_with_status_and_partner_info',
+                         mock.Mock(return_value=fake_ha_node_info))
+        self.mock_object(self.library,
+                         '_get_ha_pairs_from_aggregates',
+                         mock.Mock(return_value=[
+                             (fake.CLUSTER_NODES[0], fake.CLUSTER_NODES[1])]))
+        self.mock_object(self.library,
+                         '_get_up_node_for_lif',
+                         mock.Mock(return_value=fake.CLUSTER_NODES[1]))
+        self.mock_object(self.library,
+                         '_get_node_data_port',
+                         mock.Mock(return_value='fake_port'))
+        self.mock_object(context,
+                         'get_admin_context',
+                         mock.Mock(return_value='fake_admin_context'))
+        self.mock_object(self.library,
+                         '_get_api_client',
+                         mock.Mock(return_value=vserver_client))
+        self.mock_object(self.library._client,
+                         'vserver_exists',
+                         mock.Mock(return_value=False))
+        self.mock_object(self.library,
+                         '_find_matching_aggregates',
+                         mock.Mock(return_value=fake.AGGREGATES))
+        self.mock_object(self.library,
+                         '_get_flexgroup_aggr_set',
+                         mock.Mock(return_value=fake.AGGREGATES))
+        self.mock_object(self.library,
+                         '_create_ipspace',
+                         mock.Mock(return_value=fake.IPSPACE))
+        self.mock_object(self.library,
+                         '_create_vserver_lifs')
+        self.mock_object(self.library,
+                         '_create_vserver_routes')
+        self.mock_object(self.library,
+                         '_create_vserver_admin_lif')
+        self.mock_object(self.library._client,
+                         'create_port_and_broadcast_domain',
+                         mock.Mock(return_value='fake_port'))
+        get_ipspace_name_for_vlan_port = self.mock_object(
+            self.library._client,
+            'get_ipspace_name_for_vlan_port',
+            mock.Mock(return_value=None))
+        self.mock_object(self.library, '_configure_dns_for_vserver')
+        self.mock_object(self.library, '_check_dns_caps_for_ss',
+                         mock.Mock(return_value=None))
+
+        self.library._create_vserver(vserver_name, fake.NETWORK_INFO_LIST,
+                                     fake.NFS_CONFIG_TCP_UDP_MAX)
+
+        # The up node (CLUSTER_NODES[1]) must be used for the ipspace lookup,
+        # not the down node (CLUSTER_NODES[0]).
+        get_ipspace_name_for_vlan_port.assert_called_once_with(
+            fake.CLUSTER_NODES[1],
+            'fake_port',
+            fake.NETWORK_INFO['segmentation_id'])
+        self.library._create_vserver_lifs.assert_called_once_with(
+            vserver_name, vserver_client, fake.NETWORK_INFO, fake.IPSPACE,
+            lif_home_ports=fake_lif_home_ports)
+
     @ddt.data(None, fake.IPSPACE)
     def test_create_vserver_dp_destination(self, existing_ipspace):
         versions = ['fake_v1', 'fake_v2']
@@ -1146,12 +1242,22 @@ class NetAppFileStorageLibraryTestCase(test.TestCase):
         vserver_id = fake.NETWORK_INFO['server_id']
         vserver_name = fake.VSERVER_NAME_TEMPLATE % vserver_id
 
+        fake_ha_node_info = [
+            {'name': fake.CLUSTER_NODES[0], 'state': 'up',
+             'partner': fake.CLUSTER_NODES[1]},
+            {'name': fake.CLUSTER_NODES[1], 'state': 'up',
+             'partner': fake.CLUSTER_NODES[0]},
+        ]
+
         self.mock_object(self.library._client,
                          'vserver_exists',
                          mock.Mock(return_value=False))
         self.mock_object(self.library._client,
                          'list_cluster_nodes',
                          mock.Mock(return_value=fake.CLUSTER_NODES))
+        self.mock_object(self.library._client,
+                         'get_cluster_nodes_with_status_and_partner_info',
+                         mock.Mock(return_value=fake_ha_node_info))
         self.mock_object(self.library,
                          '_get_node_data_port',
                          mock.Mock(return_value='fake_port'))
@@ -1164,6 +1270,10 @@ class NetAppFileStorageLibraryTestCase(test.TestCase):
         self.mock_object(self.library,
                          '_get_flexgroup_aggr_set',
                          mock.Mock(return_value=fake.AGGREGATES))
+        self.mock_object(
+            self.library, '_get_ha_pairs_from_aggregates',
+            mock.Mock(return_value=[
+                (fake.CLUSTER_NODES[0], fake.CLUSTER_NODES[1])]))
         self.mock_object(self.library,
                          '_create_ipspace',
                          mock.Mock(return_value=fake.IPSPACE))
@@ -1191,7 +1301,8 @@ class NetAppFileStorageLibraryTestCase(test.TestCase):
             vserver_name, fake.AGGREGATES, fake.IPSPACE,
             fake.DELETE_RETENTION_HOURS, False)
         self.library._create_port_and_broadcast_domain.assert_called_once_with(
-            fake.IPSPACE, fake.NETWORK_INFO)
+            fake.IPSPACE, fake.NETWORK_INFO,
+            aggregates=fake.AGGREGATES)
         self.library._get_flexgroup_aggr_set.assert_not_called()
 
     def test_create_vserver_already_present(self):
@@ -1231,9 +1342,19 @@ class NetAppFileStorageLibraryTestCase(test.TestCase):
         vserver_client = mock.Mock()
         security_service = fake.NETWORK_INFO['security_services']
 
+        fake_ha_node_info = [
+            {'name': fake.CLUSTER_NODES[0], 'state': 'up',
+             'partner': fake.CLUSTER_NODES[1]},
+            {'name': fake.CLUSTER_NODES[1], 'state': 'up',
+             'partner': fake.CLUSTER_NODES[0]},
+        ]
+
         self.mock_object(self.library._client,
                          'list_cluster_nodes',
                          mock.Mock(return_value=fake.CLUSTER_NODES))
+        self.mock_object(self.library._client,
+                         'get_cluster_nodes_with_status_and_partner_info',
+                         mock.Mock(return_value=fake_ha_node_info))
         self.mock_object(self.library,
                          '_get_node_data_port',
                          mock.Mock(return_value='fake_port'))
@@ -1252,6 +1373,10 @@ class NetAppFileStorageLibraryTestCase(test.TestCase):
         self.mock_object(self.library,
                          '_get_flexgroup_aggr_set',
                          mock.Mock(return_value=fake.AGGREGATES))
+        self.mock_object(
+            self.library, '_get_ha_pairs_from_aggregates',
+            mock.Mock(return_value=[
+                (fake.CLUSTER_NODES[0], fake.CLUSTER_NODES[1])]))
         self.mock_object(self.library._client,
                          'get_ipspace_name_for_vlan_port',
                          mock.Mock(return_value=existing_ipspace))
@@ -1279,7 +1404,8 @@ class NetAppFileStorageLibraryTestCase(test.TestCase):
             fake.NETWORK_INFO_LIST,
             fake.IPSPACE,
             security_services=None,
-            nfs_config=None)
+            nfs_config=None,
+            preferred_aggregate=None)
         self.library._delete_vserver.assert_called_once_with(
             vserver_name,
             needs_lock=False,
@@ -1623,12 +1749,184 @@ class NetAppFileStorageLibraryTestCase(test.TestCase):
 
     def test_get_network_allocations_number(self):
 
-        self.library._client.list_cluster_nodes.return_value = (
-            fake.CLUSTER_NODES)
+        self.mock_object(self.library, '_get_ha_pairs_from_aggregates',
+                         mock.Mock(return_value=[
+                             (fake.CLUSTER_NODES[0], fake.CLUSTER_NODES[1])]))
 
         result = self.library.get_network_allocations_number()
 
-        self.assertEqual(len(fake.CLUSTER_NODES), result)
+        self.assertEqual(1, result)
+
+    def test_get_ha_pairs_from_aggregates(self):
+        nodes_with_partner_info = [
+            {'name': fake.CLUSTER_NODES[0], 'state': 'up',
+             'partner': fake.CLUSTER_NODES[1]},
+            {'name': fake.CLUSTER_NODES[1], 'state': 'up',
+             'partner': fake.CLUSTER_NODES[0]},
+        ]
+        self.mock_object(
+            self.library, '_find_matching_aggregates',
+            mock.Mock(return_value=fake.AGGREGATES))
+        self.mock_object(
+            self.library, '_get_flexgroup_aggr_set',
+            mock.Mock(return_value=set()))
+        self.library._client.get_home_nodes_for_aggregates.return_value = {
+            fake.AGGREGATES[0]: fake.CLUSTER_NODES[0],
+            fake.AGGREGATES[1]: fake.CLUSTER_NODES[1],
+        }
+
+        result = self.library._get_ha_pairs_from_aggregates(
+            nodes_with_partner_info)
+
+        self.assertEqual(
+            [(fake.CLUSTER_NODES[0], fake.CLUSTER_NODES[1])], result)
+        (self.library._client.get_home_nodes_for_aggregates.
+            assert_called_once_with(sorted(fake.AGGREGATES)))
+
+    def test_get_ha_pairs_from_aggregates_flexgroup_only(self):
+        nodes_with_partner_info = [
+            {'name': fake.CLUSTER_NODES[0], 'state': 'up',
+             'partner': fake.CLUSTER_NODES[1]},
+            {'name': fake.CLUSTER_NODES[1], 'state': 'up',
+             'partner': fake.CLUSTER_NODES[0]},
+        ]
+        self.mock_object(
+            self.library, '_find_matching_aggregates',
+            mock.Mock(return_value=[]))
+        self.mock_object(
+            self.library, '_get_flexgroup_aggr_set',
+            mock.Mock(return_value=set(fake.AGGREGATES)))
+        self.library._client.get_home_nodes_for_aggregates.return_value = {
+            fake.AGGREGATES[0]: fake.CLUSTER_NODES[0],
+            fake.AGGREGATES[1]: fake.CLUSTER_NODES[1],
+        }
+
+        result = self.library._get_ha_pairs_from_aggregates(
+            nodes_with_partner_info)
+
+        self.assertEqual(
+            [(fake.CLUSTER_NODES[0], fake.CLUSTER_NODES[1])], result)
+        (self.library._client.get_home_nodes_for_aggregates.
+            assert_called_once_with(sorted(fake.AGGREGATES)))
+
+    def test_get_ha_pairs_from_aggregates_four_nodes(self):
+        nodes = ('node1', 'node2', 'node3', 'node4')
+        aggregates = ('aggr1', 'aggr2', 'aggr3', 'aggr4')
+        nodes_with_partner_info = [
+            {'name': nodes[0], 'state': 'up', 'partner': nodes[1]},
+            {'name': nodes[1], 'state': 'up', 'partner': nodes[0]},
+            {'name': nodes[2], 'state': 'up', 'partner': nodes[3]},
+            {'name': nodes[3], 'state': 'up', 'partner': nodes[2]},
+        ]
+        self.library._client.get_home_nodes_for_aggregates.return_value = (
+            dict(zip(aggregates, nodes)))
+
+        result = self.library._get_ha_pairs_from_aggregates(
+            nodes_with_partner_info, provisioning_aggregates=aggregates)
+
+        self.assertEqual(
+            [('node1', 'node2'), ('node3', 'node4')], result)
+
+    def test_get_ha_pairs_from_aggregates_prefers_selected_aggregate(self):
+        nodes_with_partner_info = [
+            {'name': fake.CLUSTER_NODES[0], 'state': 'up',
+             'partner': fake.CLUSTER_NODES[1]},
+            {'name': fake.CLUSTER_NODES[1], 'state': 'up',
+             'partner': fake.CLUSTER_NODES[0]},
+        ]
+        self.library._client.get_home_nodes_for_aggregates.return_value = {
+            fake.AGGREGATES[0]: fake.CLUSTER_NODES[0],
+            fake.AGGREGATES[1]: fake.CLUSTER_NODES[1],
+        }
+
+        result = self.library._get_ha_pairs_from_aggregates(
+            nodes_with_partner_info, provisioning_aggregates=fake.AGGREGATES,
+            preferred_aggregate=fake.AGGREGATES[1])
+
+        self.assertEqual(
+            [(fake.CLUSTER_NODES[1], fake.CLUSTER_NODES[0])], result)
+
+    def test_get_ha_pairs_from_aggregates_unmapped_aggregate(self):
+        nodes_with_partner_info = [
+            {'name': fake.CLUSTER_NODES[0], 'state': 'up',
+             'partner': fake.CLUSTER_NODES[1]},
+        ]
+        self.mock_object(
+            self.library, '_find_matching_aggregates',
+            mock.Mock(return_value=[fake.AGGREGATES[0]]))
+        self.mock_object(
+            self.library, '_get_flexgroup_aggr_set',
+            mock.Mock(return_value=set()))
+        self.library._client.get_home_nodes_for_aggregates.return_value = {}
+
+        self.assertRaises(
+            exception.NetAppException,
+            self.library._get_ha_pairs_from_aggregates,
+            nodes_with_partner_info)
+
+    def test_get_ha_pairs_from_aggregates_unknown_home_node(self):
+        nodes_with_partner_info = [
+            {'name': fake.CLUSTER_NODES[0], 'state': 'up',
+             'partner': fake.CLUSTER_NODES[1]},
+        ]
+        self.library._client.get_home_nodes_for_aggregates.return_value = {
+            fake.AGGREGATES[0]: 'unknown-node'
+        }
+
+        self.assertRaises(
+            exception.NetAppException,
+            self.library._get_ha_pairs_from_aggregates,
+            nodes_with_partner_info,
+            provisioning_aggregates=[fake.AGGREGATES[0]])
+
+    def test_get_up_node_for_lif_prefers_home(self):
+        nodes_state = {
+            fake.CLUSTER_NODES[0]: 'up',
+            fake.CLUSTER_NODES[1]: 'up',
+        }
+
+        result = self.library._get_up_node_for_lif(
+            fake.CLUSTER_NODES[0], fake.CLUSTER_NODES[1], nodes_state)
+
+        self.assertEqual(fake.CLUSTER_NODES[0], result)
+
+    def test_get_up_node_for_lif_uses_partner(self):
+        nodes_state = {
+            fake.CLUSTER_NODES[0]: 'down',
+            fake.CLUSTER_NODES[1]: 'up',
+        }
+
+        result = self.library._get_up_node_for_lif(
+            fake.CLUSTER_NODES[0], fake.CLUSTER_NODES[1], nodes_state)
+
+        self.assertEqual(fake.CLUSTER_NODES[1], result)
+
+    def test_get_up_node_for_lif_fails_when_pair_down(self):
+        nodes_state = {
+            fake.CLUSTER_NODES[0]: 'down',
+            fake.CLUSTER_NODES[1]: 'down',
+        }
+
+        self.assertRaises(
+            exception.NetAppException,
+            self.library._get_up_node_for_lif,
+            fake.CLUSTER_NODES[0], fake.CLUSTER_NODES[1], nodes_state)
+
+    def test_get_up_node_for_lif_single_node(self):
+        nodes_state = {fake.CLUSTER_NODES[0]: 'up'}
+
+        result = self.library._get_up_node_for_lif(
+            fake.CLUSTER_NODES[0], None, nodes_state)
+
+        self.assertEqual(fake.CLUSTER_NODES[0], result)
+
+    def test_get_up_node_for_lif_single_node_down(self):
+        nodes_state = {fake.CLUSTER_NODES[0]: 'down'}
+
+        self.assertRaises(
+            exception.NetAppException,
+            self.library._get_up_node_for_lif,
+            fake.CLUSTER_NODES[0], None, nodes_state)
 
     def test_get_admin_network_allocations_number(self):
 
@@ -2840,14 +3138,32 @@ class NetAppFileStorageLibraryTestCase(test.TestCase):
             self.library,
             '_check_data_lif_count_limit_reached_for_ha_pair',
         )
-        self.mock_object(self.library._client, 'list_cluster_nodes',
-                         mock.Mock(return_value=fake.CLUSTER_NODES))
+        mock_get_ha_info = self.mock_object(
+            self.mock_dest_client,
+            'get_cluster_nodes_with_status_and_partner_info',
+            mock.Mock(return_value=[
+                {'name': fake.CLUSTER_NODES[0], 'state': 'up',
+                 'partner': fake.CLUSTER_NODES[1]},
+                {'name': fake.CLUSTER_NODES[1], 'state': 'up',
+                 'partner': fake.CLUSTER_NODES[0]},
+            ]))
+        self.mock_object(
+            self.library, '_get_ha_pairs_from_aggregates',
+            mock.Mock(return_value=[
+                (fake.CLUSTER_NODES[0], fake.CLUSTER_NODES[1])]))
         self.mock_object(self.library, '_get_node_data_port',
                          mock.Mock(return_value=fake.NODE_DATA_PORT))
         self.mock_object(
-            self.library._client, 'get_ipspace_name_for_vlan_port',
+            self.mock_dest_client, 'get_ipspace_name_for_vlan_port',
             mock.Mock(return_value=fake.IPSPACE))
-        self.mock_object(self.library, '_create_port_and_broadcast_domain')
+        mock_has_lif = self.mock_object(
+            self.library, '_has_lif_on_every_node',
+            mock.Mock(return_value=True))
+        self.mock_object(
+            self.library, '_create_port_and_broadcast_domain',
+            mock.Mock(return_value=[
+                (fake.CLUSTER_NODES[0], fake.NODE_DATA_PORT,
+                 network_info['network_allocations'][0]['segmentation_id'])]))
         self.mock_object(self.mock_dest_client, 'get_ipspaces',
                          mock.Mock(return_value=[{'uuid': fake.IPSPACE_ID}]))
         self.mock_object(
@@ -2870,16 +3186,18 @@ class NetAppFileStorageLibraryTestCase(test.TestCase):
             dest_ipspace=fake.IPSPACE)
         self.library._get_job_uuid.assert_called_once_with(
             c_fake.FAKE_MIGRATION_RESPONSE_WITH_JOB)
-        self.library._client.list_cluster_nodes.assert_called_once()
+        mock_get_ha_info.assert_called_once()
         self.library._get_node_data_port.assert_called_with(
-            fake.CLUSTER_NODES[0])
-        (self.library._client.get_ipspace_name_for_vlan_port
+            fake.CLUSTER_NODES[0], client=self.mock_dest_client)
+        (self.mock_dest_client.get_ipspace_name_for_vlan_port
             .assert_called_once_with(
                 fake.CLUSTER_NODES[0], fake.NODE_DATA_PORT,
                 self.fake_src_share_server['network_allocations'][0][
                     'segmentation_id']))
         self.library._create_port_and_broadcast_domain.assert_called_once_with(
-            fake.IPSPACE, network_info)
+            fake.IPSPACE, network_info, client=self.mock_dest_client,
+            aggregates=fake.AGGREGATES, lif_on_every_node=True)
+        mock_has_lif.assert_called_once_with(self.fake_src_share_server)
         self.assertTrue(check_lif_limit.called)
 
     def test__check_compatibility_for_svm_migrate_check_failure(self):
@@ -2894,14 +3212,32 @@ class NetAppFileStorageLibraryTestCase(test.TestCase):
                     'neutron_subnet_id')
         }
 
-        self.mock_object(self.library._client, 'list_cluster_nodes',
-                         mock.Mock(return_value=fake.CLUSTER_NODES))
+        mock_get_ha_info = self.mock_object(
+            self.mock_dest_client,
+            'get_cluster_nodes_with_status_and_partner_info',
+            mock.Mock(return_value=[
+                {'name': fake.CLUSTER_NODES[0], 'state': 'up',
+                 'partner': fake.CLUSTER_NODES[1]},
+                {'name': fake.CLUSTER_NODES[1], 'state': 'up',
+                 'partner': fake.CLUSTER_NODES[0]},
+            ]))
+        self.mock_object(
+            self.library, '_get_ha_pairs_from_aggregates',
+            mock.Mock(return_value=[
+                (fake.CLUSTER_NODES[0], fake.CLUSTER_NODES[1])]))
         self.mock_object(self.library, '_get_node_data_port',
                          mock.Mock(return_value=fake.NODE_DATA_PORT))
         self.mock_object(
-            self.library._client, 'get_ipspace_name_for_vlan_port',
+            self.mock_dest_client, 'get_ipspace_name_for_vlan_port',
             mock.Mock(return_value=fake.IPSPACE))
-        self.mock_object(self.library, '_create_port_and_broadcast_domain')
+        mock_has_lif = self.mock_object(
+            self.library, '_has_lif_on_every_node',
+            mock.Mock(return_value=False))
+        self.mock_object(
+            self.library, '_create_port_and_broadcast_domain',
+            mock.Mock(return_value=[
+                (fake.CLUSTER_NODES[0], fake.NODE_DATA_PORT,
+                 network_info['network_allocations'][0]['segmentation_id'])]))
         self.mock_object(self.mock_dest_client, 'get_ipspaces',
                          mock.Mock(return_value=[{'uuid': fake.IPSPACE_ID}]))
         self.mock_object(
@@ -2920,16 +3256,18 @@ class NetAppFileStorageLibraryTestCase(test.TestCase):
             fake.AGGREGATES,
             self.mock_dest_client)
 
-        self.library._client.list_cluster_nodes.assert_called_once()
+        mock_get_ha_info.assert_called_once()
         self.library._get_node_data_port.assert_called_with(
-            fake.CLUSTER_NODES[0])
-        (self.library._client.get_ipspace_name_for_vlan_port
+            fake.CLUSTER_NODES[0], client=self.mock_dest_client)
+        (self.mock_dest_client.get_ipspace_name_for_vlan_port
             .assert_called_once_with(
                 fake.CLUSTER_NODES[0], fake.NODE_DATA_PORT,
                 self.fake_src_share_server['network_allocations'][0][
                     'segmentation_id']))
         self.library._create_port_and_broadcast_domain.assert_called_once_with(
-            fake.IPSPACE, network_info)
+            fake.IPSPACE, network_info, client=self.mock_dest_client,
+            aggregates=fake.AGGREGATES, lif_on_every_node=False)
+        mock_has_lif.assert_called_once_with(self.fake_src_share_server)
         self.mock_dest_client.delete_ipspace.assert_called_once_with(
             fake.IPSPACE)
 
@@ -2944,17 +3282,35 @@ class NetAppFileStorageLibraryTestCase(test.TestCase):
                 self.fake_src_share_server['share_network_subnets'][0].get(
                     'neutron_subnet_id')
         }
-        self.mock_object(self.library._client, 'list_cluster_nodes',
-                         mock.Mock(return_value=fake.CLUSTER_NODES))
+        mock_get_ha_info = self.mock_object(
+            self.mock_dest_client,
+            'get_cluster_nodes_with_status_and_partner_info',
+            mock.Mock(return_value=[
+                {'name': fake.CLUSTER_NODES[0], 'state': 'up',
+                 'partner': fake.CLUSTER_NODES[1]},
+                {'name': fake.CLUSTER_NODES[1], 'state': 'up',
+                 'partner': fake.CLUSTER_NODES[0]},
+            ]))
+        self.mock_object(
+            self.library, '_get_ha_pairs_from_aggregates',
+            mock.Mock(return_value=[
+                (fake.CLUSTER_NODES[0], fake.CLUSTER_NODES[1])]))
         self.mock_object(self.library, '_get_node_data_port',
                          mock.Mock(return_value=fake.NODE_DATA_PORT))
-        self.mock_object(
-            self.library._client, 'get_ipspace_name_for_vlan_port',
+        mock_get_ipspace = self.mock_object(
+            self.mock_dest_client, 'get_ipspace_name_for_vlan_port',
             mock.Mock(return_value=None))
         mock_create_ipspace = self.mock_object(
             self.library, '_create_ipspace',
             mock.Mock(return_value=fake.IPSPACE))
-        self.mock_object(self.library, '_create_port_and_broadcast_domain')
+        mock_has_lif = self.mock_object(
+            self.library, '_has_lif_on_every_node',
+            mock.Mock(return_value=True))
+        self.mock_object(
+            self.library, '_create_port_and_broadcast_domain',
+            mock.Mock(return_value=[
+                (fake.CLUSTER_NODES[0], fake.NODE_DATA_PORT,
+                 network_info['network_allocations'][0]['segmentation_id'])]))
         self.mock_object(
             self.mock_dest_client, 'svm_migration_start',
             mock.Mock(return_value=c_fake.FAKE_MIGRATION_RESPONSE_WITH_JOB))
@@ -2971,10 +3327,18 @@ class NetAppFileStorageLibraryTestCase(test.TestCase):
             fake.AGGREGATES, self.mock_dest_client)
 
         self.assertTrue(compatibility)
+        mock_get_ha_info.assert_called_once()
+        self.library._get_node_data_port.assert_called_once_with(
+            fake.CLUSTER_NODES[0], client=self.mock_dest_client)
+        mock_get_ipspace.assert_called_once_with(
+            fake.CLUSTER_NODES[0], fake.NODE_DATA_PORT,
+            network_info['network_allocations'][0]['segmentation_id'])
         mock_create_ipspace.assert_called_once_with(
             network_info, client=self.mock_dest_client)
         self.library._create_port_and_broadcast_domain.assert_called_once_with(
-            fake.IPSPACE, network_info)
+            fake.IPSPACE, network_info, client=self.mock_dest_client,
+            aggregates=fake.AGGREGATES, lif_on_every_node=True)
+        mock_has_lif.assert_called_once_with(self.fake_src_share_server)
 
     def test_share_server_migration_check_compatibility_compatible(self):
         compatible = {
@@ -3231,15 +3595,28 @@ class NetAppFileStorageLibraryTestCase(test.TestCase):
                     'neutron_subnet_id')
         }
 
-        mock_list_cluster_nodes = self.mock_object(
-            self.library._client, 'list_cluster_nodes',
-            mock.Mock(return_value=fake.CLUSTER_NODES))
+        mock_get_ha_info = self.mock_object(
+            self.mock_dest_client,
+            'get_cluster_nodes_with_status_and_partner_info',
+            mock.Mock(return_value=[
+                {'name': fake.CLUSTER_NODES[0], 'state': 'up',
+                 'partner': fake.CLUSTER_NODES[1]},
+                {'name': fake.CLUSTER_NODES[1], 'state': 'up',
+                 'partner': fake.CLUSTER_NODES[0]},
+            ]))
+        self.mock_object(
+            self.library, '_get_ha_pairs_from_aggregates',
+            mock.Mock(return_value=[
+                (fake.CLUSTER_NODES[0], fake.CLUSTER_NODES[1])]))
         mock_get_data_port = self.mock_object(
             self.library, '_get_node_data_port',
             mock.Mock(return_value=fake.NODE_DATA_PORT))
         mock_get_ipspace = self.mock_object(
-            self.library._client, 'get_ipspace_name_for_vlan_port',
+            self.mock_dest_client, 'get_ipspace_name_for_vlan_port',
             mock.Mock(return_value=fake.IPSPACE))
+        mock_has_lif = self.mock_object(
+            self.library, '_has_lif_on_every_node',
+            mock.Mock(return_value=False))
         mock_create_port = self.mock_object(
             self.library, '_create_port_and_broadcast_domain')
         mock_get_cluster_name = self.mock_object(
@@ -3259,12 +3636,15 @@ class NetAppFileStorageLibraryTestCase(test.TestCase):
             None, self.fake_src_share_server, self.fake_dest_share_server,
             self.mock_src_client, self.mock_dest_client)
 
-        self.assertTrue(mock_list_cluster_nodes.called)
-        mock_get_data_port.assert_called_once_with(node_name)
+        self.assertTrue(mock_get_ha_info.called)
+        mock_get_data_port.assert_called_once_with(
+            node_name, client=self.mock_dest_client)
         mock_get_ipspace.assert_called_once_with(
             node_name, fake.NODE_DATA_PORT, segmentation_id)
         mock_create_port.assert_called_once_with(
-            fake.IPSPACE, network_info)
+            fake.IPSPACE, network_info, client=self.mock_dest_client,
+            aggregates=fake.AGGREGATES, lif_on_every_node=False)
+        mock_has_lif.assert_called_once_with(self.fake_src_share_server)
         self.assertTrue(mock_get_cluster_name.called)
         mock_svm_migration_start.assert_called_once_with(
             fake.CLUSTER_NAME, self.fake_src_vserver, fake.AGGREGATES,
@@ -3296,15 +3676,28 @@ class NetAppFileStorageLibraryTestCase(test.TestCase):
                     'neutron_subnet_id')
         }
 
-        mock_list_cluster_nodes = self.mock_object(
-            self.library._client, 'list_cluster_nodes',
-            mock.Mock(return_value=fake.CLUSTER_NODES))
+        mock_get_ha_info = self.mock_object(
+            self.mock_dest_client,
+            'get_cluster_nodes_with_status_and_partner_info',
+            mock.Mock(return_value=[
+                {'name': fake.CLUSTER_NODES[0], 'state': 'up',
+                 'partner': fake.CLUSTER_NODES[1]},
+                {'name': fake.CLUSTER_NODES[1], 'state': 'up',
+                 'partner': fake.CLUSTER_NODES[0]},
+            ]))
+        self.mock_object(
+            self.library, '_get_ha_pairs_from_aggregates',
+            mock.Mock(return_value=[
+                (fake.CLUSTER_NODES[0], fake.CLUSTER_NODES[1])]))
         mock_get_data_port = self.mock_object(
             self.library, '_get_node_data_port',
             mock.Mock(return_value=fake.NODE_DATA_PORT))
         mock_get_ipspace = self.mock_object(
-            self.library._client, 'get_ipspace_name_for_vlan_port',
+            self.mock_dest_client, 'get_ipspace_name_for_vlan_port',
             mock.Mock(return_value=fake.IPSPACE))
+        mock_has_lif = self.mock_object(
+            self.library, '_has_lif_on_every_node',
+            mock.Mock(return_value=True))
         mock_create_port = self.mock_object(
             self.library, '_create_port_and_broadcast_domain')
         mock_get_vserver_name = self.mock_object(
@@ -3329,12 +3722,15 @@ class NetAppFileStorageLibraryTestCase(test.TestCase):
             self.fake_src_share_server, self.fake_dest_share_server,
             self.mock_src_client, self.mock_dest_client)
 
-        self.assertTrue(mock_list_cluster_nodes.called)
-        mock_get_data_port.assert_called_once_with(node_name)
+        self.assertTrue(mock_get_ha_info.called)
+        mock_get_data_port.assert_called_once_with(
+            node_name, client=self.mock_dest_client)
         mock_get_ipspace.assert_called_once_with(
             node_name, fake.NODE_DATA_PORT, segmentation_id)
         mock_create_port.assert_called_once_with(
-            fake.IPSPACE, network_info)
+            fake.IPSPACE, network_info, client=self.mock_dest_client,
+            aggregates=fake.AGGREGATES, lif_on_every_node=True)
+        mock_has_lif.assert_called_once_with(self.fake_src_share_server)
         mock_get_vserver_name.assert_not_called()
         self.assertTrue(mock_get_cluster_name.called)
         mock_svm_migration_start.assert_called_once_with(
@@ -3384,18 +3780,31 @@ class NetAppFileStorageLibraryTestCase(test.TestCase):
                     'neutron_subnet_id')
         }
 
-        mock_list_cluster_nodes = self.mock_object(
-            self.library._client, 'list_cluster_nodes',
-            mock.Mock(return_value=fake.CLUSTER_NODES))
+        mock_get_ha_info = self.mock_object(
+            self.mock_dest_client,
+            'get_cluster_nodes_with_status_and_partner_info',
+            mock.Mock(return_value=[
+                {'name': fake.CLUSTER_NODES[0], 'state': 'up',
+                 'partner': fake.CLUSTER_NODES[1]},
+                {'name': fake.CLUSTER_NODES[1], 'state': 'up',
+                 'partner': fake.CLUSTER_NODES[0]},
+            ]))
+        self.mock_object(
+            self.library, '_get_ha_pairs_from_aggregates',
+            mock.Mock(return_value=[
+                (fake.CLUSTER_NODES[0], fake.CLUSTER_NODES[1])]))
         mock_get_data_port = self.mock_object(
             self.library, '_get_node_data_port',
             mock.Mock(return_value=fake.NODE_DATA_PORT))
         mock_get_ipspace = self.mock_object(
-            self.library._client, 'get_ipspace_name_for_vlan_port',
+            self.mock_dest_client, 'get_ipspace_name_for_vlan_port',
             mock.Mock(return_value=None))
         mock_create_ipspace = self.mock_object(
             self.library, '_create_ipspace',
             mock.Mock(return_value=fake.IPSPACE))
+        mock_has_lif = self.mock_object(
+            self.library, '_has_lif_on_every_node',
+            mock.Mock(return_value=False))
         mock_create_port = self.mock_object(
             self.library, '_create_port_and_broadcast_domain')
         mock_get_cluster_name = self.mock_object(
@@ -3415,14 +3824,17 @@ class NetAppFileStorageLibraryTestCase(test.TestCase):
             None, self.fake_src_share_server, self.fake_dest_share_server,
             self.mock_src_client, self.mock_dest_client)
 
-        self.assertTrue(mock_list_cluster_nodes.called)
-        mock_get_data_port.assert_called_once_with(node_name)
+        mock_get_ha_info.assert_called_once()
+        mock_get_data_port.assert_called_once_with(
+            node_name, client=self.mock_dest_client)
         mock_get_ipspace.assert_called_once_with(
             node_name, fake.NODE_DATA_PORT, segmentation_id)
         mock_create_ipspace.assert_called_once_with(
             network_info, client=self.mock_dest_client)
         mock_create_port.assert_called_once_with(
-            fake.IPSPACE, network_info)
+            fake.IPSPACE, network_info, client=self.mock_dest_client,
+            aggregates=fake.AGGREGATES, lif_on_every_node=False)
+        mock_has_lif.assert_called_once_with(self.fake_src_share_server)
         self.assertTrue(mock_get_cluster_name.called)
         mock_svm_migration_start.assert_called_once_with(
             fake.CLUSTER_NAME, self.fake_src_vserver, fake.AGGREGATES,
@@ -4288,29 +4700,230 @@ class NetAppFileStorageLibraryTestCase(test.TestCase):
         mock_get_provisioning_opts.assert_called_once_with('fake_extra_specs')
 
     def test__create_port_and_broadcast_domain(self):
-        self.mock_object(self.library._client,
-                         'list_cluster_nodes',
-                         mock.Mock(return_value=fake.CLUSTER_NODES))
+        nodes_with_partner_info = [
+            {'name': fake.CLUSTER_NODES[0], 'state': 'down',
+             'partner': fake.CLUSTER_NODES[1]},
+            {'name': fake.CLUSTER_NODES[1], 'state': 'up',
+             'partner': fake.CLUSTER_NODES[0]},
+        ]
+        self.mock_object(
+            self.library._client,
+            'get_cluster_nodes_with_status_and_partner_info',
+            mock.Mock(return_value=nodes_with_partner_info))
+        self.mock_object(
+            self.library, '_get_ha_pairs_from_aggregates',
+            mock.Mock(return_value=[
+                (fake.CLUSTER_NODES[0], fake.CLUSTER_NODES[1])]))
         self.mock_object(self.library,
                          '_get_node_data_port',
                          mock.Mock(return_value='fake_port'))
 
-        self.library._create_port_and_broadcast_domain(fake.IPSPACE,
-                                                       fake.NETWORK_INFO)
-        node_network_info = zip(fake.CLUSTER_NODES,
-                                fake.NETWORK_INFO['network_allocations'])
-        get_node_port_calls = []
-        create_port_calls = []
-        for node, alloc in node_network_info:
-            get_node_port_calls.append(mock.call(node))
-            create_port_calls.append(mock.call(
-                node, 'fake_port', alloc['segmentation_id'], alloc['mtu'],
-                fake.IPSPACE
-            ))
+        result = self.library._create_port_and_broadcast_domain(
+            fake.IPSPACE, fake.NETWORK_INFO)
 
-        self.library._get_node_data_port.assert_has_calls(get_node_port_calls)
-        self.library._client.create_port_and_broadcast_domain.assert_has_calls(
-            create_port_calls)
+        allocation = fake.NETWORK_INFO['network_allocations'][0]
+        self.library._get_node_data_port.assert_called_once_with(
+            fake.CLUSTER_NODES[1], client=self.library._client)
+        (self.library._client.create_port_and_broadcast_domain
+         .assert_called_once_with(
+             fake.CLUSTER_NODES[1], 'fake_port',
+             allocation['segmentation_id'], allocation['mtu'], fake.IPSPACE))
+        self.assertEqual(
+            [(fake.CLUSTER_NODES[1], 'fake_port',
+              allocation['segmentation_id'])],
+            result)
+
+    def test__create_port_and_broadcast_domain_without_allocations(self):
+        nodes_with_partner_info = [
+            {'name': fake.CLUSTER_NODES[0], 'state': 'up',
+             'partner': fake.CLUSTER_NODES[1]},
+            {'name': fake.CLUSTER_NODES[1], 'state': 'down',
+             'partner': fake.CLUSTER_NODES[0]},
+        ]
+        self.mock_object(
+            self.library._client,
+            'get_cluster_nodes_with_status_and_partner_info',
+            mock.Mock(return_value=nodes_with_partner_info))
+        self.mock_object(
+            self.library, '_get_ha_pairs_from_aggregates',
+            mock.Mock(return_value=[
+                (fake.CLUSTER_NODES[0], fake.CLUSTER_NODES[1])]))
+        self.mock_object(self.library,
+                         '_get_node_data_port',
+                         mock.Mock(return_value='fake_port'))
+        network_info = {
+            'segmentation_id': '1000',
+            'mtu': 1500,
+        }
+
+        result = self.library._create_port_and_broadcast_domain(
+            fake.IPSPACE, network_info)
+
+        self.library._get_node_data_port.assert_called_once_with(
+            fake.CLUSTER_NODES[0], client=self.library._client)
+        (self.library._client.create_port_and_broadcast_domain
+         .assert_called_once_with(
+             fake.CLUSTER_NODES[0], 'fake_port', '1000', 1500,
+             fake.IPSPACE))
+        self.assertEqual(
+            [(fake.CLUSTER_NODES[0], 'fake_port', '1000')],
+            result)
+
+    def test__create_port_and_broadcast_domain_both_nodes_up(self):
+        # Pre-upgrade share servers have a LIF on each node, so the VLAN
+        # must exist on both nodes of the HA pair.
+        nodes_with_partner_info = [
+            {'name': fake.CLUSTER_NODES[0], 'state': 'up',
+             'partner': fake.CLUSTER_NODES[1]},
+            {'name': fake.CLUSTER_NODES[1], 'state': 'up',
+             'partner': fake.CLUSTER_NODES[0]},
+        ]
+        self.mock_object(
+            self.library._client,
+            'get_cluster_nodes_with_status_and_partner_info',
+            mock.Mock(return_value=nodes_with_partner_info))
+        self.mock_object(
+            self.library, '_get_ha_pairs_from_aggregates',
+            mock.Mock(return_value=[
+                (fake.CLUSTER_NODES[0], fake.CLUSTER_NODES[1])]))
+        self.mock_object(self.library,
+                         '_get_node_data_port',
+                         mock.Mock(return_value='fake_port'))
+
+        result = self.library._create_port_and_broadcast_domain(
+            fake.IPSPACE, fake.NETWORK_INFO, lif_on_every_node=True)
+
+        allocation = fake.NETWORK_INFO['network_allocations'][0]
+        self.library._get_node_data_port.assert_has_calls([
+            mock.call(fake.CLUSTER_NODES[0], client=self.library._client),
+            mock.call(fake.CLUSTER_NODES[1], client=self.library._client),
+        ])
+        (self.library._client.create_port_and_broadcast_domain
+         .assert_has_calls([
+             mock.call(node, 'fake_port', allocation['segmentation_id'],
+                       allocation['mtu'], fake.IPSPACE)
+             for node in fake.CLUSTER_NODES[:2]]))
+        self.assertEqual(
+            [(node, 'fake_port', allocation['segmentation_id'])
+             for node in fake.CLUSTER_NODES[:2]],
+            result)
+
+    def test__create_port_and_broadcast_domain_both_nodes_up_one_port(self):
+        # Without a LIF on every node, one port per HA pair is enough.
+        nodes_with_partner_info = [
+            {'name': fake.CLUSTER_NODES[0], 'state': 'up',
+             'partner': fake.CLUSTER_NODES[1]},
+            {'name': fake.CLUSTER_NODES[1], 'state': 'up',
+             'partner': fake.CLUSTER_NODES[0]},
+        ]
+        self.mock_object(
+            self.library._client,
+            'get_cluster_nodes_with_status_and_partner_info',
+            mock.Mock(return_value=nodes_with_partner_info))
+        self.mock_object(
+            self.library, '_get_ha_pairs_from_aggregates',
+            mock.Mock(return_value=[
+                (fake.CLUSTER_NODES[0], fake.CLUSTER_NODES[1])]))
+        self.mock_object(self.library,
+                         '_get_node_data_port',
+                         mock.Mock(return_value='fake_port'))
+
+        result = self.library._create_port_and_broadcast_domain(
+            fake.IPSPACE, fake.NETWORK_INFO)
+
+        allocation = fake.NETWORK_INFO['network_allocations'][0]
+        self.library._get_node_data_port.assert_called_once_with(
+            fake.CLUSTER_NODES[0], client=self.library._client)
+        (self.library._client.create_port_and_broadcast_domain
+         .assert_called_once_with(
+             fake.CLUSTER_NODES[0], 'fake_port',
+             allocation['segmentation_id'], allocation['mtu'],
+             fake.IPSPACE))
+        self.assertEqual(
+            [(fake.CLUSTER_NODES[0], 'fake_port',
+              allocation['segmentation_id'])],
+            result)
+
+    @ddt.data(True, False)
+    def test__create_port_and_broadcast_domain_pair_fully_down(
+            self, lif_on_every_node):
+        nodes_with_partner_info = [
+            {'name': fake.CLUSTER_NODES[0], 'state': 'down',
+             'partner': fake.CLUSTER_NODES[1]},
+            {'name': fake.CLUSTER_NODES[1], 'state': 'down',
+             'partner': fake.CLUSTER_NODES[0]},
+        ]
+        self.mock_object(
+            self.library._client,
+            'get_cluster_nodes_with_status_and_partner_info',
+            mock.Mock(return_value=nodes_with_partner_info))
+        self.mock_object(
+            self.library, '_get_ha_pairs_from_aggregates',
+            mock.Mock(return_value=[
+                (fake.CLUSTER_NODES[0], fake.CLUSTER_NODES[1])]))
+        self.mock_object(self.library, '_get_node_data_port')
+
+        self.assertRaises(
+            exception.NetAppException,
+            self.library._create_port_and_broadcast_domain,
+            fake.IPSPACE, fake.NETWORK_INFO,
+            lif_on_every_node=lif_on_every_node)
+
+        self.library._get_node_data_port.assert_not_called()
+        (self.library._client.create_port_and_broadcast_domain
+         .assert_not_called())
+
+    @ddt.data(
+        # A LIF on each node of an HA pair: created before one LIF per HA
+        # pair was introduced.
+        {'lif_nodes': ['node1', 'node2'], 'expected': True},
+        {'lif_nodes': ['node1', 'node2', 'node3', 'node4'],
+         'expected': True},
+        # One LIF per HA pair.
+        {'lif_nodes': ['node1'], 'expected': False},
+        {'lif_nodes': ['node2'], 'expected': False},
+        {'lif_nodes': ['node1', 'node3'], 'expected': False},
+        # No LIF found for the share server: the layout is unknown.
+        {'lif_nodes': [], 'expected': True},
+    )
+    @ddt.unpack
+    def test__has_lif_on_every_node(self, lif_nodes, expected):
+        src_client = mock.Mock()
+        self.mock_object(data_motion, 'get_client_for_backend',
+                         mock.Mock(return_value=src_client))
+        self.mock_object(
+            src_client, 'get_cluster_nodes_with_status_and_partner_info',
+            mock.Mock(return_value=[
+                {'name': 'node1', 'state': 'up', 'partner': 'node2'},
+                {'name': 'node2', 'state': 'up', 'partner': 'node1'},
+                {'name': 'node3', 'state': 'up', 'partner': 'node4'},
+                {'name': 'node4', 'state': 'up', 'partner': 'node3'},
+            ]))
+        lifs = [{'home-node': node, 'vserver': self.fake_src_vserver}
+                for node in lif_nodes]
+        # LIFs of other vservers must not be taken into account.
+        lifs.append({'home-node': 'node2', 'vserver': 'other_vserver'})
+        src_client.get_network_interfaces.return_value = lifs
+
+        result = self.library._has_lif_on_every_node(
+            self.fake_src_share_server)
+
+        self.assertIs(expected, result)
+        data_motion.get_client_for_backend.assert_called_once_with(
+            self.fake_src_backend_name, vserver_name=None)
+
+    def test__has_lif_on_every_node_lookup_failure(self):
+        src_client = mock.Mock()
+        self.mock_object(data_motion, 'get_client_for_backend',
+                         mock.Mock(return_value=src_client))
+        self.mock_object(
+            src_client, 'get_cluster_nodes_with_status_and_partner_info',
+            mock.Mock(side_effect=netapp_api.NaApiError(code=0)))
+
+        result = self.library._has_lif_on_every_node(
+            self.fake_src_share_server)
+
+        self.assertTrue(result)
 
     def test___update_share_attributes_after_server_migration(self):
         fake_aggregate = 'fake_aggr_0'
@@ -4782,7 +5395,8 @@ class NetAppFileStorageLibraryTestCase(test.TestCase):
         self.library._delete_backup_vserver(fake.SHARE_BACKUP, des_vserver)
 
     def test__check_data_lif_count_limit_reached_for_ha_pair_false(self):
-        nodes = ["node1", "node2"]
+        nodes = [{'name': 'node1', 'state': 'up', 'partner': 'node2'},
+                 {'name': 'node2', 'state': 'up', 'partner': 'node1'}]
         lif_detail = [{'node': "node1",
                        'count-for-node': '44',
                        'limit-for-node': '512'},
@@ -4791,10 +5405,7 @@ class NetAppFileStorageLibraryTestCase(test.TestCase):
                        'limit-for-node': '512'}]
 
         self.mock_object(self.client,
-                         'get_storage_failover_partner',
-                         mock.Mock(return_value="node2"))
-        self.mock_object(self.client,
-                         'list_cluster_nodes',
+                         'get_cluster_nodes_with_status_and_partner_info',
                          mock.Mock(return_value=nodes))
 
         self.mock_object(self.client,
@@ -4807,7 +5418,8 @@ class NetAppFileStorageLibraryTestCase(test.TestCase):
             self.client)
 
     def test__check_data_lif_count_limit_reached_for_ha_pair_true(self):
-        nodes = ["node1", "node2"]
+        nodes = [{'name': 'node1', 'state': 'up', 'partner': 'node2'},
+                 {'name': 'node2', 'state': 'up', 'partner': 'node1'}]
         lif_detail = [{'node': "node1",
                        'count-for-node': '511',
                        'limit-for-node': '512'},
@@ -4815,10 +5427,7 @@ class NetAppFileStorageLibraryTestCase(test.TestCase):
                        'count-for-node': '250',
                        'limit-for-node': '512'}]
         self.mock_object(self.client,
-                         'get_storage_failover_partner',
-                         mock.Mock(return_value="node2"))
-        self.mock_object(self.client,
-                         'list_cluster_nodes',
+                         'get_cluster_nodes_with_status_and_partner_info',
                          mock.Mock(return_value=nodes))
 
         self.mock_object(self.client,
@@ -4835,10 +5444,12 @@ class NetAppFileStorageLibraryTestCase(test.TestCase):
         )
 
     def test__check_data_lif_count_limit_reached_skips_unknown_nodes(self):
-        self.mock_object(self.client, 'get_storage_failover_partner',
-                         mock.Mock(return_value='node2'))
-        self.mock_object(self.client, 'list_cluster_nodes',
-                         mock.Mock(return_value=['node1', 'node2']))
+        nodes = [{'name': 'node1', 'state': 'up', 'partner': 'node2'},
+                 {'name': 'node2', 'state': 'up', 'partner': 'node1'}]
+        self.mock_object(
+            self.client,
+            'get_cluster_nodes_with_status_and_partner_info',
+            mock.Mock(return_value=nodes))
         self.mock_object(self.client, 'get_data_lif_details_for_nodes',
                          mock.Mock(return_value=[]))
         mock_get_migratable = self.mock_object(
@@ -4848,6 +5459,24 @@ class NetAppFileStorageLibraryTestCase(test.TestCase):
             self.client)
 
         mock_get_migratable.assert_not_called()
+
+    def test__check_data_lif_count_limit_single_node(self):
+        nodes = [{'name': 'node1', 'state': 'up', 'partner': None}]
+        lif_detail = [{'node': 'node1',
+                       'count-for-node': '10',
+                       'limit-for-node': '512'}]
+        self.mock_object(
+            self.client,
+            'get_cluster_nodes_with_status_and_partner_info',
+            mock.Mock(return_value=nodes))
+        self.mock_object(
+            self.client, 'get_data_lif_details_for_nodes',
+            mock.Mock(return_value=lif_detail))
+
+        self.library._check_data_lif_count_limit_reached_for_ha_pair(
+            self.client)
+
+        self.client.get_migratable_data_lif_for_node.assert_not_called()
 
     def test_validate_dns_config_host_without_ip(self):
         self._set_dns_config(['example.com'], ['10.0.0.1'], ['barbican'])
@@ -5052,8 +5681,19 @@ class NetAppFileStorageLibraryTestCase(test.TestCase):
                          mock.Mock(return_value=False))
         self.mock_object(self.library, '_check_dns_caps_for_ss',
                          mock.Mock(return_value=None))
-        self.mock_object(self.library._client, 'list_cluster_nodes',
-                         mock.Mock(return_value=fake.CLUSTER_NODES))
+        self.mock_object(
+            self.library._client,
+            'get_cluster_nodes_with_status_and_partner_info',
+            mock.Mock(return_value=[
+                {'name': fake.CLUSTER_NODES[0], 'state': 'up',
+                 'partner': fake.CLUSTER_NODES[1]},
+                {'name': fake.CLUSTER_NODES[1], 'state': 'up',
+                 'partner': fake.CLUSTER_NODES[0]},
+            ]))
+        self.mock_object(
+            self.library, '_get_ha_pairs_from_aggregates',
+            mock.Mock(return_value=[
+                (fake.CLUSTER_NODES[0], fake.CLUSTER_NODES[1])]))
         self.mock_object(self.library, '_get_node_data_port',
                          mock.Mock(return_value='fake_port'))
         self.mock_object(self.library._client,
@@ -5088,8 +5728,19 @@ class NetAppFileStorageLibraryTestCase(test.TestCase):
         vserver_client = mock.Mock()
         security_services = (fake.NETWORK_INFO['security_services']
                              if enable else None)
-        self.mock_object(self.library._client, 'list_cluster_nodes',
-                         mock.Mock(return_value=fake.CLUSTER_NODES))
+        self.mock_object(
+            self.library._client,
+            'get_cluster_nodes_with_status_and_partner_info',
+            mock.Mock(return_value=[
+                {'name': fake.CLUSTER_NODES[0], 'state': 'up',
+                 'partner': fake.CLUSTER_NODES[1]},
+                {'name': fake.CLUSTER_NODES[1], 'state': 'up',
+                 'partner': fake.CLUSTER_NODES[0]},
+            ]))
+        self.mock_object(
+            self.library, '_get_ha_pairs_from_aggregates',
+            mock.Mock(return_value=[
+                (fake.CLUSTER_NODES[0], fake.CLUSTER_NODES[1])]))
         self.mock_object(self.library, '_get_node_data_port',
                          mock.Mock(return_value='fake_port'))
         self.mock_object(self.library, '_create_vserver_lifs')
@@ -5375,21 +6026,36 @@ class NetAppFileStorageLibraryTestCase(test.TestCase):
     def test__check_compatibility_for_svm_migrate_ipspace_cleanup(self, vlan):
         """A reused ipspace is left in place after a failed check."""
         src_share_server = copy.deepcopy(self.fake_src_share_server)
+        segmentation_id = fake.USER_NETWORK_ALLOCATIONS[0]['segmentation_id']
         if not vlan:
             for allocation in src_share_server['network_allocations']:
                 allocation['segmentation_id'] = None
-        self.mock_object(self.library._client, 'list_cluster_nodes',
-                         mock.Mock(return_value=fake.CLUSTER_NODES))
+        created_ports = [(node, fake.NODE_DATA_PORT, segmentation_id)
+                         for node in fake.CLUSTER_NODES]
+        self.mock_object(
+            self.mock_dest_client,
+            'get_cluster_nodes_with_status_and_partner_info',
+            mock.Mock(return_value=[
+                {'name': fake.CLUSTER_NODES[0], 'state': 'up',
+                 'partner': fake.CLUSTER_NODES[1]},
+                {'name': fake.CLUSTER_NODES[1], 'state': 'up',
+                 'partner': fake.CLUSTER_NODES[0]},
+            ]))
+        self.mock_object(
+            self.library, '_get_ha_pairs_from_aggregates',
+            mock.Mock(return_value=[
+                (fake.CLUSTER_NODES[0], fake.CLUSTER_NODES[1])]))
         self.mock_object(self.library, '_get_node_data_port',
                          mock.Mock(return_value=fake.NODE_DATA_PORT))
-        self.mock_object(self.library._client,
+        self.mock_object(self.mock_dest_client,
                          'get_ipspace_name_for_vlan_port',
                          mock.Mock(return_value=fake.IPSPACE))
-        self.mock_object(self.library, '_create_port_and_broadcast_domain')
+        self.mock_object(self.library, '_has_lif_on_every_node',
+                         mock.Mock(return_value=False))
+        self.mock_object(self.library, '_create_port_and_broadcast_domain',
+                         mock.Mock(return_value=created_ports))
         self.mock_object(self.mock_dest_client, 'delete_ipspace',
                          mock.Mock(return_value=False))
-        self.mock_object(self.mock_dest_client, 'list_cluster_nodes',
-                         mock.Mock(return_value=fake.CLUSTER_NODES))
         self.mock_object(self.mock_dest_client, 'svm_migration_start',
                          mock.Mock(side_effect=exception.NetAppException))
 
@@ -5403,8 +6069,7 @@ class NetAppFileStorageLibraryTestCase(test.TestCase):
             fake.IPSPACE)
         if vlan:
             self.mock_dest_client.delete_vlan.assert_has_calls(
-                [mock.call(node, fake.NODE_DATA_PORT,
-                           fake.USER_NETWORK_ALLOCATIONS[0]['segmentation_id'])
+                [mock.call(node, fake.NODE_DATA_PORT, segmentation_id)
                  for node in fake.CLUSTER_NODES])
         else:
             self.mock_dest_client.delete_vlan.assert_not_called()

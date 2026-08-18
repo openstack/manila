@@ -575,7 +575,34 @@ class NetAppCmodeMultiSVMFileStorageLibrary(
         # NOTE(lseki): If there's already an ipspace created for the same VLAN
         # port, reuse it. It will be named after the previously created share
         # server's neutron subnet id.
-        node_name = self._client.list_cluster_nodes()[0]
+        aggregate_names = self._find_matching_aggregates()
+        provisioning_aggregates = aggregate_names
+        preferred_aggregate = None
+        if not is_dp_destination:
+            provisioning_aggregates = sorted(
+                set(aggregate_names).union(
+                    self._get_flexgroup_aggr_set()))
+            # Use the scheduler-selected pool as the preferred aggregate, so
+            # its home node leads its HA pair instead of the home node of the
+            # first aggregate in the sorted list. A FlexGroup pool is not an
+            # aggregate, so FlexGroup keeps the default order.
+            request_host = metadata.get('request_host') if metadata else None
+            if request_host:
+                selected_pool = share_utils.extract_host(
+                    request_host, level='pool')
+                if not self._is_flexgroup_pool(selected_pool):
+                    preferred_aggregate = selected_pool
+        nodes_with_partner_info = (
+            self._client.get_cluster_nodes_with_status_and_partner_info())
+        ha_pairs = self._get_ha_pairs_from_aggregates(
+            nodes_with_partner_info,
+            provisioning_aggregates=provisioning_aggregates,
+            preferred_aggregate=preferred_aggregate)
+        nodes_state = {n['name']: n['state'] for n in nodes_with_partner_info}
+        # The IPspace lookup is cluster-wide. Use a node from a backend HA
+        # pair only to supply a reachable VLAN port for that lookup.
+        node_name = self._get_up_node_for_lif(
+            ha_pairs[0][0], ha_pairs[0][1], nodes_state)
         port = self._get_node_data_port(node_name)
         # NOTE(sfernand): ONTAP driver currently supports multiple subnets
         # only in a same network segment. A validation is performed in a
@@ -590,7 +617,6 @@ class NetAppCmodeMultiSVMFileStorageLibrary(
         ):
             ipspace_name = self._create_ipspace(network_info[0])
 
-        aggregate_names = self._find_matching_aggregates()
         if is_dp_destination:
             # Get Data ONTAP aggregate name as pool name.
             LOG.debug('Creating a new Vserver (%s) for data protection.',
@@ -601,18 +627,19 @@ class NetAppCmodeMultiSVMFileStorageLibrary(
                 ipspace_name,
                 self.configuration.netapp_delete_retention_hours,
                 self.configuration.netapp_enable_logical_space_reporting)
-            # Set up port and broadcast domain for the current ipspace
+            # Set up port and broadcast domain for the current ipspace.
+            # NOTE: The LIFs of this server are created one per HA pair when
+            # the migration completes, so one port per HA pair is enough.
             self._create_port_and_broadcast_domain(
-                ipspace_name, network_info[0])
+                ipspace_name, network_info[0],
+                aggregates=provisioning_aggregates)
         else:
             LOG.debug('Vserver %s does not exist, creating.', vserver_name)
-            aggr_set = set(aggregate_names).union(
-                self._get_flexgroup_aggr_set())
             self._client.create_vserver(
                 vserver_name,
                 self.configuration.netapp_root_volume_aggregate,
                 self.configuration.netapp_root_volume,
-                aggr_set,
+                set(provisioning_aggregates),
                 ipspace_name,
                 self.configuration.netapp_security_cert_expire_days,
                 self.configuration.netapp_delete_retention_hours,
@@ -626,7 +653,8 @@ class NetAppCmodeMultiSVMFileStorageLibrary(
                 # of the infra DNS rather than overwriting it.
                 self._setup_network_for_vserver(
                     vserver_name, vserver_client, network_info, ipspace_name,
-                    security_services=None, nfs_config=nfs_config)
+                    security_services=None, nfs_config=nfs_config,
+                    preferred_aggregate=preferred_aggregate)
                 self._configure_dns_for_vserver(vserver_name)
                 if security_services:
                     self._client.setup_security_services(
@@ -684,7 +712,8 @@ class NetAppCmodeMultiSVMFileStorageLibrary(
     def _setup_network_for_vserver(self, vserver_name, vserver_client,
                                    network_info, ipspace_name,
                                    enable_nfs=True, security_services=None,
-                                   nfs_config=None):
+                                   nfs_config=None,
+                                   preferred_aggregate=None):
         """Setup Vserver network configuration"""
         # segmentation_id and mtu are the same for all allocations and can be
         # extracted from the first index, as subnets were previously checked
@@ -696,12 +725,17 @@ class NetAppCmodeMultiSVMFileStorageLibrary(
         mtu = ref_subnet_allocation['mtu'] or DEFAULT_MTU
 
         home_ports = {}
-        nodes = self._client.list_cluster_nodes()
-        for node in nodes:
-            port = self._get_node_data_port(node)
+        nodes_with_partner_info = (
+            self._client.get_cluster_nodes_with_status_and_partner_info())
+        ha_pairs = self._get_ha_pairs_from_aggregates(
+            nodes_with_partner_info, preferred_aggregate=preferred_aggregate)
+        nodes_state = {n['name']: n['state'] for n in nodes_with_partner_info}
+        for node, partner in ha_pairs:
+            up_node = self._get_up_node_for_lif(node, partner, nodes_state)
+            port = self._get_node_data_port(up_node)
             vlan_port_name = self._client.create_port_and_broadcast_domain(
-                node, port, vlan, mtu, ipspace_name)
-            home_ports[node] = vlan_port_name
+                up_node, port, vlan, mtu, ipspace_name)
+            home_ports[up_node] = vlan_port_name
 
         for network in network_info:
             self._create_vserver_lifs(vserver_name,
@@ -819,8 +853,9 @@ class NetAppCmodeMultiSVMFileStorageLibrary(
                 route_gateways.append(net_allocation['gateway'])
 
     @na_utils.trace
-    def _get_node_data_port(self, node):
-        port_names = self._client.list_node_data_ports(node)
+    def _get_node_data_port(self, node, client=None):
+        desired_client = client or self._client
+        port_names = desired_client.list_node_data_ports(node)
         pattern = self.configuration.netapp_port_name_search_pattern
         matched_port_names = [port_name for port_name in port_names
                               if re.match(pattern, port_name)]
@@ -875,23 +910,195 @@ class NetAppCmodeMultiSVMFileStorageLibrary(
             vserver_name, lif_name)
 
     @na_utils.trace
-    def _create_port_and_broadcast_domain(self, ipspace_name, network_info):
-        nodes = self._client.list_cluster_nodes()
-        node_network_info = zip(nodes, network_info['network_allocations'])
+    def _create_port_and_broadcast_domain(
+            self, ipspace_name, network_info, client=None, aggregates=None,
+            lif_on_every_node=False):
+        """Create the VLAN port and broadcast domain for each HA pair.
 
-        for node_name, network_allocation in node_network_info:
-            port = self._get_node_data_port(node_name)
-            vlan = network_allocation['segmentation_id']
-            network_mtu = network_allocation.get('mtu')
-            mtu = network_mtu or DEFAULT_MTU
+        By default one port is created per HA pair, on an up node of the
+        pair, matching the single LIF per HA pair that new share servers
+        get. When lif_on_every_node is set, a port is created on every up
+        node of each pair.
+        """
+        desired_client = client or self._client
+        nodes_with_partner_info = (
+            desired_client.get_cluster_nodes_with_status_and_partner_info())
+        ha_pairs = self._get_ha_pairs_from_aggregates(
+            nodes_with_partner_info, client=desired_client,
+            provisioning_aggregates=aggregates)
+        nodes_state = {n['name']: n['state'] for n in nodes_with_partner_info}
 
-            self._client.create_port_and_broadcast_domain(
-                node_name, port, vlan, mtu, ipspace_name)
+        # segmentation_id and mtu match across allocations (same network
+        # segment). A share-server replica destination has no allocations.
+        allocations = network_info.get('network_allocations') or []
+        if allocations:
+            vlan = allocations[0]['segmentation_id']
+            mtu = allocations[0].get('mtu') or DEFAULT_MTU
+        else:
+            vlan = network_info.get('segmentation_id')
+            mtu = network_info.get('mtu') or DEFAULT_MTU
+
+        created_ports = []
+        for node, partner in ha_pairs:
+            if lif_on_every_node:
+                # NOTE: A share server created before one LIF per HA pair
+                # was introduced has a data LIF homed on every node. SVM
+                # Migrate keeps those LIFs, so every up node of the pair
+                # needs the VLAN, otherwise the LIF homed on the partner
+                # node has no port to land on. Down nodes are skipped.
+                up_nodes = [
+                    candidate for candidate in (node, partner)
+                    if candidate and nodes_state.get(candidate) == 'up']
+                if not up_nodes:
+                    msg_args = {'node': node, 'partner': partner}
+                    raise exception.NetAppException(
+                        _('HA pair (%(node)s, %(partner)s) is fully down; '
+                          'cannot place LIF.') % msg_args)
+            else:
+                up_nodes = [
+                    self._get_up_node_for_lif(node, partner, nodes_state)]
+
+            for node_name in up_nodes:
+                port = self._get_node_data_port(
+                    node_name, client=desired_client)
+                desired_client.create_port_and_broadcast_domain(
+                    node_name, port, vlan, mtu, ipspace_name)
+                created_ports.append((node_name, port, vlan))
+
+        return created_ports
+
+    @na_utils.trace
+    def _has_lif_on_every_node(self, share_server):
+        """Check if a share server has data LIFs on both nodes of an HA pair.
+
+        Share servers created before one LIF per HA pair was introduced
+        have a data LIF homed on every node. Newer ones have a single LIF
+        per HA pair. If the layout cannot be read, return True: preparing
+        the VLAN on every up node is always safe.
+        """
+        try:
+            backend_name = share_utils.extract_host(
+                share_server['host'], level='backend_name')
+            vserver_name = share_server['backend_details']['vserver_name']
+            # NOTE: The HA partner lookup is a cluster request, so use a
+            # client that is not scoped to the vserver.
+            client = data_motion.get_client_for_backend(
+                backend_name, vserver_name=None)
+            partners = {
+                node['name']: node['partner'] for node in
+                client.get_cluster_nodes_with_status_and_partner_info()}
+            home_nodes = {
+                lif['home-node'] for lif in client.get_network_interfaces()
+                if lif['vserver'] == vserver_name}
+        except Exception:
+            LOG.warning('Could not read the LIF layout of share server '
+                        '%s. Assuming it has a LIF on every node.',
+                        share_server.get('id'))
+            return True
+
+        if not home_nodes:
+            LOG.warning('No data LIF found for share server %s. Assuming it '
+                        'has a LIF on every node.', share_server.get('id'))
+            return True
+
+        return any(partners.get(node) in home_nodes for node in home_nodes)
+
+    @na_utils.trace
+    def _get_ha_pairs_from_aggregates(
+            self, nodes_with_partner_info=None, client=None,
+            provisioning_aggregates=None, preferred_aggregate=None):
+        """Return unique HA pairs for aggregates used by this backend."""
+        desired_client = client or self._client
+        if nodes_with_partner_info is None:
+            nodes_with_partner_info = (
+                desired_client
+                .get_cluster_nodes_with_status_and_partner_info())
+        node_to_partner = {
+            n['name']: n['partner'] for n in nodes_with_partner_info}
+
+        if provisioning_aggregates is None:
+            provisioning_aggregates = sorted(
+                set(self._find_matching_aggregates()).union(
+                    self._get_flexgroup_aggr_set()))
+        if not provisioning_aggregates:
+            raise exception.NetAppException(
+                _('No aggregates are available for provisioning shares. '
+                  'Ensure netapp_aggregate_name_search_pattern is set '
+                  'correctly.'))
+
+        aggr_home_nodes = desired_client.get_home_nodes_for_aggregates(
+            provisioning_aggregates)
+
+        seen_pairs = set()
+        pair_indexes = {}
+        ha_pairs = []
+        for aggr in provisioning_aggregates:
+            home_node = aggr_home_nodes.get(aggr)
+            if not home_node:
+                raise exception.NetAppException(
+                    _('Could not determine the home node for aggregate %s.')
+                    % aggr)
+            if home_node not in node_to_partner:
+                msg_args = {
+                    'aggregate': aggr,
+                    'node': home_node,
+                }
+                raise exception.NetAppException(
+                    _('Aggregate %(aggregate)s maps to unknown home node '
+                      '%(node)s.') % msg_args)
+            partner = node_to_partner[home_node]
+            pair_key = frozenset(
+                node for node in (home_node, partner) if node)
+            if pair_key not in seen_pairs:
+                seen_pairs.add(pair_key)
+                pair_indexes[pair_key] = len(ha_pairs)
+                ha_pairs.append((home_node, partner))
+            elif aggr == preferred_aggregate:
+                # Keep the selected aggregate's home node first for its pair.
+                ha_pairs[pair_indexes[pair_key]] = (home_node, partner)
+
+        if not ha_pairs:
+            raise exception.NetAppException(
+                _('Could not determine any HA pairs from aggregates. '
+                  'Ensure the cluster nodes are reachable.'))
+        return ha_pairs
+
+    @na_utils.trace
+    def _get_up_node_for_lif(self, node_name, partner_node_name, nodes_state):
+        """Return the node that should host a new LIF.
+
+        :param node_name: preferred node for the LIF.
+        :param partner_node_name: HA partner of node_name, or None.
+        :param nodes_state: dict mapping node name to 'up' or 'down'.
+
+        Returns node_name if it is up, otherwise partner_node_name if it is
+        up. Raises NetAppException if neither node is up.
+        """
+        node_up = nodes_state.get(node_name, 'unknown') == 'up'
+        partner_up = (
+            nodes_state.get(partner_node_name, 'unknown') == 'up'
+            if partner_node_name else False)
+
+        msg_args = {'node': node_name, 'partner': partner_node_name}
+        if node_up:
+            return node_name
+        elif partner_up:
+            LOG.warning('Node %(node)s is down; creating LIF on HA '
+                        'partner %(partner)s instead.', msg_args)
+            return partner_node_name
+        else:
+            raise exception.NetAppException(
+                _('HA pair (%(node)s, %(partner)s) is fully down; '
+                  'cannot place LIF.') % msg_args)
 
     @na_utils.trace
     def get_network_allocations_number(self):
-        """Get number of network interfaces to be created."""
-        return len(self._client.list_cluster_nodes())
+        """Get number of network interfaces to be created.
+
+        Returns one per HA pair, stable regardless of node health so
+        Neutron pre-allocations always match LIFs actually created.
+        """
+        return len(self._get_ha_pairs_from_aggregates())
 
     @na_utils.trace
     def get_admin_network_allocations_number(self, admin_network_api):
@@ -1621,14 +1828,24 @@ class NetAppCmodeMultiSVMFileStorageLibrary(
             self._check_data_lif_count_limit_reached_for_ha_pair(dest_client)
 
         # 2. Create new ipspace, port and broadcast domain.
-        node_name = self._client.list_cluster_nodes()[0]
-        port = self._get_node_data_port(node_name)
+        nodes_with_partner_info = (
+            dest_client.get_cluster_nodes_with_status_and_partner_info())
+        ha_pairs = self._get_ha_pairs_from_aggregates(
+            nodes_with_partner_info, client=dest_client,
+            provisioning_aggregates=dest_aggregates)
+        nodes_state = {n['name']: n['state'] for n in nodes_with_partner_info}
+        node_name = self._get_up_node_for_lif(
+            ha_pairs[0][0], ha_pairs[0][1], nodes_state)
+        port = self._get_node_data_port(node_name, client=dest_client)
         vlan = network_info['network_allocations'][0]['segmentation_id']
-        destination_ipspace = self._client.get_ipspace_name_for_vlan_port(
+        destination_ipspace = dest_client.get_ipspace_name_for_vlan_port(
             node_name, port, vlan) or self._create_ipspace(
             network_info, client=dest_client)
-        self._create_port_and_broadcast_domain(
-            destination_ipspace, network_info)
+        created_ports = self._create_port_and_broadcast_domain(
+            destination_ipspace, network_info, client=dest_client,
+            aggregates=dest_aggregates,
+            lif_on_every_node=self._has_lif_on_every_node(
+                source_share_server))
 
         def _cleanup_ipspace(ipspace):
             if not dest_client.delete_ipspace(ipspace):
@@ -1638,10 +1855,8 @@ class NetAppCmodeMultiSVMFileStorageLibrary(
                     'there are other entities consuming it.')
 
             if vlan:
-                port = None
-                for node in dest_client.list_cluster_nodes():
-                    port = port or self._get_node_data_port(node)
-                    dest_client.delete_vlan(node, port, vlan)
+                for node, port, port_vlan in created_ports:
+                    dest_client.delete_vlan(node, port, port_vlan)
 
         # 1. Sends the request to the backend.
         try:
@@ -1920,14 +2135,25 @@ class NetAppCmodeMultiSVMFileStorageLibrary(
         }
 
         # 2. Create new ipspace, port and broadcast domain.
-        node_name = self._client.list_cluster_nodes()[0]
-        port = self._get_node_data_port(node_name)
+        dest_aggregates = self._find_matching_aggregates()
+        nodes_with_partner_info = (
+            dest_client.get_cluster_nodes_with_status_and_partner_info())
+        ha_pairs = self._get_ha_pairs_from_aggregates(
+            nodes_with_partner_info, client=dest_client,
+            provisioning_aggregates=dest_aggregates)
+        nodes_state = {n['name']: n['state'] for n in nodes_with_partner_info}
+        node_name = self._get_up_node_for_lif(
+            ha_pairs[0][0], ha_pairs[0][1], nodes_state)
+        port = self._get_node_data_port(node_name, client=dest_client)
         vlan = network_info['network_allocations'][0]['segmentation_id']
-        destination_ipspace = self._client.get_ipspace_name_for_vlan_port(
+        destination_ipspace = dest_client.get_ipspace_name_for_vlan_port(
             node_name, port, vlan) or self._create_ipspace(
             network_info, client=dest_client)
         self._create_port_and_broadcast_domain(
-            destination_ipspace, network_info)
+            destination_ipspace, network_info, client=dest_client,
+            aggregates=dest_aggregates,
+            lif_on_every_node=self._has_lif_on_every_node(
+                source_share_server))
 
         # Prepare the migration request.
         src_cluster_name = src_client.get_cluster_name()
@@ -1938,7 +2164,7 @@ class NetAppCmodeMultiSVMFileStorageLibrary(
         try:
             result = dest_client.svm_migration_start(
                 src_cluster_name, source_share_server_name,
-                self._find_matching_aggregates(),
+                dest_aggregates,
                 dest_ipspace=destination_ipspace)
 
             # 4. Read the job id and get the id of the migration.
@@ -2901,8 +3127,11 @@ class NetAppCmodeMultiSVMFileStorageLibrary(
                     exc_context.reraise = False
 
     def _check_data_lif_count_limit_reached_for_ha_pair(self, client):
-        ha_pair = {node: client.get_storage_failover_partner(node)
-                   for node in client.list_cluster_nodes()}
+        nodes_with_partner_info = (
+            client.get_cluster_nodes_with_status_and_partner_info())
+        ha_pair = {
+            node['name']: node['partner'] for node in nodes_with_partner_info
+        }
         lif_info_for_node = client.get_data_lif_details_for_nodes()
         lif_info_dict = {info['node']: info for info in lif_info_for_node}
 
@@ -2914,9 +3143,11 @@ class NetAppCmodeMultiSVMFileStorageLibrary(
                 lif_limit_for_node = int(lif_info_dict[node].get(
                     'limit-for-node')
                 )
-                migratable_data_lifs = (
-                    client.get_migratable_data_lif_for_node(ha_partner)
-                )
+                migratable_data_lifs = []
+                if ha_partner:
+                    migratable_data_lifs = (
+                        client.get_migratable_data_lif_for_node(ha_partner)
+                    )
                 expected_lif_count_after_failover = (
                     data_lif_count + len(migratable_data_lifs)
                 )

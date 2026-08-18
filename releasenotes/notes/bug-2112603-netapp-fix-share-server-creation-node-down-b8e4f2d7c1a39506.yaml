@@ -1,0 +1,24 @@
+---
+fixes:
+  - |
+    NetApp Driver bug #2112603
+    <https://bugs.launchpad.net/manila/+bug/2112603>_: In DHSS=True mode,
+    share server creation failed when any cluster node was down, even if
+    the rest of the cluster was healthy and capable of serving data. This
+    is now fixed; a downed node no longer prevents share server creation
+    as long as its HA partner is available. HA-aware network setup is also
+    used for data-protection destination Vservers and SVM migration.
+upgrade:
+  - |
+    NetApp ONTAP DHSS driver: LIF placement during share server creation
+    now allocates one LIF per HA pair instead of one per cluster node.
+    Existing share servers are unaffected. On a standard 2-node HA cluster,
+    new share servers will have 1 LIF instead of 2. HA-pair discovery uses
+    both FlexVol and FlexGroup provisioning aggregates, so FlexGroup-only
+    backends continue to request the required network allocations. Share
+    servers created before this change keep one data LIF per node. When
+    such a share server is migrated with SVM Migrate, the VLAN port is
+    created on every node of the HA pair that is up, so that LIFs homed on
+    either node of the pair have a port on the destination cluster. For
+    other share servers, one VLAN port is created per HA pair, on an up
+    node.
