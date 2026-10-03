@@ -35,6 +35,7 @@ from manila.db.sqlalchemy import models
 from manila import exception
 from manila.keymgr import barbican as barbican_api
 from manila.message import message_field
+from manila.message import message_levels
 from manila import quota
 from manila.share import api
 from manila.share import drivers_private_data
@@ -11849,6 +11850,36 @@ class ShareManagerTestCase(test.TestCase):
         mock_check_update_finished.assert_called_once_with(
             self.context, share_network_id=net_id)
 
+    def test_update_share_from_metadata(self):
+        share = db_utils.create_share()
+        share_instance = share['instance']
+        share_server = fakes.fake_share_server_get()
+
+        self.mock_object(self.share_manager.db, 'share_get',
+                         mock.Mock(return_value=share))
+        self.mock_object(self.share_manager, '_get_share_instance',
+                         mock.Mock(return_value=share_instance))
+        self.mock_object(self.share_manager, '_get_share_server',
+                         mock.Mock(return_value=share_server))
+
+        metadata = {'showmount': 'true'}
+        mock_update = self.mock_object(
+            self.share_manager.driver, 'update_share_from_metadata')
+
+        self.share_manager.update_share_from_metadata(
+            self.context, share['id'], metadata)
+
+        mock_update.assert_called_once_with(
+            self.context, share_instance, metadata, share_server)
+        self.share_manager.message_api.create.assert_called_once_with(
+            utils.IsAMatcher(context.RequestContext),
+            message_field.Action.UPDATE_METADATA,
+            share['project_id'],
+            resource_type=message_field.Resource.SHARE,
+            resource_id=share['id'],
+            detail=message_field.Detail.UPDATE_METADATA_SUCCESS,
+            level=message_levels.INFO)
+
     def test_update_share_network_subnet_from_metadata(self):
         share_server = fakes.fake_share_server_get()
         share_network = db_utils.create_share_network(id='fake_sn_id')
@@ -11884,7 +11915,8 @@ class ShareManagerTestCase(test.TestCase):
             share_network['project_id'],
             resource_type=message_field.Resource.SHARE_NETWORK_SUBNET,
             resource_id=share_net_subnet['id'],
-            detail=message_field.Detail.UPDATE_METADATA_SUCCESS)
+            detail=message_field.Detail.UPDATE_METADATA_SUCCESS,
+            level=message_levels.INFO)
 
     def test_restore_backup_respects_restore_to_target(self):
         target_share = db_utils.create_share(status=constants.STATUS_AVAILABLE)

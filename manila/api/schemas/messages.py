@@ -120,7 +120,7 @@ _messages_response = {
         'links': response_types.links,
         'message_level': {
             'type': 'string',
-            'enum': ['ERROR'],
+            'enum': ['ERROR', 'INFO'],
         },
         'project_id': {'type': 'string'},
         'request_id': {'type': 'string'},
