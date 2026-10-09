@@ -5443,7 +5443,32 @@ class NetAppFileStorageLibraryTestCase(test.TestCase):
             self.client,
         )
 
-    def test__check_data_lif_count_limit_reached_skips_unknown_nodes(self):
+    def test__check_data_lif_count_limit_reached_for_ha_pair_missing_node(
+            self):
+        nodes = [{'name': 'node1', 'state': 'up', 'partner': 'node2'},
+                 {'name': 'node2', 'state': 'up', 'partner': 'node1'}]
+        # node2's data LIF details are missing from the REST response
+        lif_detail = [{'node': "node1",
+                       'count-for-node': '44',
+                       'limit-for-node': '512'}]
+
+        self.mock_object(self.client,
+                         'get_cluster_nodes_with_status_and_partner_info',
+                         mock.Mock(return_value=nodes))
+        self.mock_object(self.client,
+                         'get_data_lif_details_for_nodes',
+                         mock.Mock(return_value=lif_detail))
+        self.mock_object(self.client,
+                         'get_migratable_data_lif_for_node',
+                         mock.Mock(return_value=["data_lif_1", "data_lif_2"]))
+
+        self.assertRaises(
+            exception.NetAppException,
+            self.library._check_data_lif_count_limit_reached_for_ha_pair,
+            self.client,
+        )
+
+    def test__check_data_lif_count_limit_reached_no_lif_details(self):
         nodes = [{'name': 'node1', 'state': 'up', 'partner': 'node2'},
                  {'name': 'node2', 'state': 'up', 'partner': 'node1'}]
         self.mock_object(
@@ -5455,7 +5480,9 @@ class NetAppFileStorageLibraryTestCase(test.TestCase):
         mock_get_migratable = self.mock_object(
             self.client, 'get_migratable_data_lif_for_node')
 
-        self.library._check_data_lif_count_limit_reached_for_ha_pair(
+        self.assertRaises(
+            exception.NetAppException,
+            self.library._check_data_lif_count_limit_reached_for_ha_pair,
             self.client)
 
         mock_get_migratable.assert_not_called()
