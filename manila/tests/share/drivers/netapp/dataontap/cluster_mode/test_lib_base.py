@@ -8677,7 +8677,8 @@ class NetAppFileStorageLibraryTestCase(test.TestCase):
 
         mock_is_readable_replica.assert_called_once_with(share)
         mock_set_max_files.assert_not_called()
-        mock_junction_path.assert_called()
+        mock_junction_path.assert_called_once_with(
+            fake.SHARE_NAME, raise_on_not_found=False)
         mock_mount_volume.assert_not_called()
         mock_create_export.assert_called_once_with(
             share,
@@ -8689,6 +8690,69 @@ class NetAppFileStorageLibraryTestCase(test.TestCase):
             replica=True)
 
         self.assertEqual(result, 'fake_export_location')
+
+    @ddt.data(
+        ('my-custom-mount', 'my-custom-mount'),
+        (None, None),
+    )
+    @ddt.unpack
+    def test_update_share_mounts_with_mount_point_name(
+            self, mount_point_name, expected_junction):
+        vserver_client = mock.Mock()
+        share = fake_share.fake_share_instance(
+            id='s-1',
+            share_server=fake.VSERVER1,
+            mount_point_name=mount_point_name)
+        self.mock_object(
+            self.library, '_get_vserver',
+            mock.Mock(return_value=(fake.VSERVER1, vserver_client)))
+        self.mock_object(
+            self.library, '_get_backend_share_name',
+            mock.Mock(return_value=fake.SHARE_NAME))
+        self.mock_object(
+            self.library, '_generate_volume_tags',
+            mock.Mock(return_value=fake.VOLUME_TAGS))
+        self.mock_object(
+            share_utils, 'extract_host',
+            mock.Mock(return_value=fake.POOL_NAME))
+        self.mock_object(
+            share_types, 'get_extra_specs_from_share',
+            mock.Mock(return_value={}))
+        self.mock_object(
+            self.library, '_get_provisioning_options_for_share',
+            mock.Mock(return_value={}))
+        self.mock_object(
+            qos_types, 'get_specs_from_share',
+            mock.Mock(return_value=None))
+        self.mock_object(
+            self.library, '_get_normalized_qos_type_specs',
+            mock.Mock(return_value=None))
+        self.mock_object(
+            self.library, '_modify_or_create_qos_for_existing_share',
+            mock.Mock(return_value=None))
+        self.mock_object(
+            self.library, '_get_provisioning_options_for_snap_attributes',
+            mock.Mock(return_value={}))
+        self.mock_object(vserver_client, 'modify_volume')
+        self.mock_object(
+            self.library, '_is_readable_replica', mock.Mock(return_value=True))
+        self.mock_object(
+            self.library, '_is_flexgroup_share',
+            mock.Mock(return_value=False))
+        mock_junction_path = self.mock_object(
+            vserver_client, 'get_volume_junction_path',
+            mock.Mock(return_value=None))
+        mock_mount_volume = self.mock_object(vserver_client, 'mount_volume')
+        self.mock_object(
+            self.library, '_create_export',
+            mock.Mock(return_value='fake_export_location'))
+
+        self.library.update_share(share, share_server=fake.VSERVER1)
+
+        mock_junction_path.assert_called_once_with(
+            fake.SHARE_NAME, raise_on_not_found=False)
+        mock_mount_volume.assert_called_once_with(
+            fake.SHARE_NAME, expected_junction)
 
     def test_update_share_with_fixed_qos_type(self):
         vserver_client = mock.Mock()
@@ -12528,7 +12592,8 @@ class NetAppFileStorageLibraryTestCase(test.TestCase):
 
         self.library.update_share(share, share_server=fake.VSERVER1)
 
-        vserver_client.mount_volume.assert_called_once_with(fake.SHARE_NAME)
+        vserver_client.mount_volume.assert_called_once_with(
+            fake.SHARE_NAME, None)
 
     def test_check_capacity_compatibility_thin_low_oversubscription(self):
         pools = [{

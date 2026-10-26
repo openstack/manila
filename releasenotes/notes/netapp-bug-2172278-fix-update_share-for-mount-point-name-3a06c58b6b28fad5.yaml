@@ -1,0 +1,9 @@
+---
+fixes:
+  - |
+    NetApp driver `bug #2172278
+    <https://bugs.launchpad.net/manila/+bug/2172278>`: Fixed a bug where
+    readable replicas that needed remounting would be mounted at the wrong
+    path (/<volume_name> instead of the configured human readable mount point),
+    potentially making the share inaccessible to clients using the expected
+    export location.
