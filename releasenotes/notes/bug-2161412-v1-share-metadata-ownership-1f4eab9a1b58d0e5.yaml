@@ -1,0 +1,8 @@
+---
+security:
+  - |
+    Any user could create, update or delete metadata of public shares
+    owned by other projects through the v1 API. The v1 share metadata
+    operations now enforce share ownership. For details, see
+    `Launchpad bug #2161412
+    <https://bugs.launchpad.net/manila/+bug/2161412>`_.

@@ -111,7 +111,8 @@ class ShareMetadataController(object):
                                delete=False):
         ignore_keys = getattr(CONF, 'admin_only_metadata', [])
         try:
-            share = self.share_api.get(context, share_id)
+            share = self.share_api.get(
+                context, share_id, for_modification=True)
             if set(metadata).intersection(set(ignore_keys)):
                 try:
                     policy.check_policy(
@@ -177,7 +178,8 @@ class ShareMetadataController(object):
             raise exc.HTTPNotFound(explanation=msg)
 
         try:
-            share = self.share_api.get(context, share_id)
+            share = self.share_api.get(
+                context, share_id, for_modification=True)
             admin_only_metadata_keys = (
                 getattr(CONF, 'admin_only_metadata', set())
             )
