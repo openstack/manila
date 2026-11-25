@@ -13,6 +13,8 @@
 #    License for the specific language governing permissions and limitations
 #    under the License.
 
+from unittest import mock
+
 import ddt
 from oslo_config import cfg
 from oslo_serialization import jsonutils
@@ -23,6 +25,7 @@ from manila.api.v1 import shares
 from manila.common import constants
 from manila import context
 from manila import db
+from manila import exception
 from manila.share import api
 from manila import test
 from manila.tests.api import fakes
@@ -164,6 +167,52 @@ class ShareMetaDataTest(test.TestCase):
         data = db.share_metadata_get(self.ctxt, self.share_id)
         res_dict = {'meta': data}
         self.assertEqual(res_dict, {'meta': self.origin_metadata})
+
+    def _make_public_share_and_non_owner_request(self, method):
+        db.share_update(self.ctxt, self.share_id, {'is_public': True})
+        self.userctxt = context.RequestContext('demo', 'other', False)
+        req = fakes.HTTPRequest.blank(self.url)
+        req.method = method
+        req.environ['manila.context'] = self.userctxt
+        return req
+
+    def test_create_metadata_public_share_non_owner(self):
+        req = self._make_public_share_and_non_owner_request('POST')
+        mock_get = self.mock_object(
+            api.API, 'get',
+            mock.Mock(side_effect=exception.PolicyNotAuthorized(
+                action='share:get')))
+        body = {"metadata": {"key9": "value9"}}
+
+        self.assertRaises(
+            exception.PolicyNotAuthorized,
+            self.controller.create, req, self.share_id, body)
+        mock_get.assert_called_once_with(
+            req.environ['manila.context'], self.share_id,
+            for_modification=True)
+
+    def test_delete_metadata_public_share_non_owner(self):
+        req = self._make_public_share_and_non_owner_request('DELETE')
+        mock_get = self.mock_object(
+            api.API, 'get',
+            mock.Mock(side_effect=[
+                self.share,
+                exception.PolicyNotAuthorized(action='share:get')]))
+
+        self.assertRaises(
+            webob.exc.HTTPForbidden,
+            self.controller.delete, req, self.share_id, 'key1')
+        mock_get.assert_any_call(
+            req.environ['manila.context'], self.share_id,
+            for_modification=True)
+
+    def test_index_metadata_public_share_non_owner(self):
+        # metadata of a public share stays readable across projects
+        req = self._make_public_share_and_non_owner_request('GET')
+
+        res_dict = self.controller.index(req, self.share_id)
+
+        self.assertEqual({'metadata': self.origin_metadata}, res_dict)
 
     def test_create(self):
         req = fakes.HTTPRequest.blank('/v1/share_metadata')
