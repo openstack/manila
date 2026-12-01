@@ -13,3 +13,4 @@
 """Message level constants."""
 
 ERROR = 'ERROR'
+INFO = 'INFO'

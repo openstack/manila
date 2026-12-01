@@ -1,0 +1,6 @@
+---
+fixes:
+  - |
+    Added a new INFO user message level. The message created when driver
+    updatable metadata was successfully passed to the share driver now uses
+    INFO rather than ERROR.

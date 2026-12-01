@@ -45,6 +45,7 @@ from manila.keymgr import barbican as barbican_api
 from manila import manager
 from manila.message import api as message_api
 from manila.message import message_field
+from manila.message import message_levels
 from manila import quota
 from manila.share import access
 from manila.share import api
@@ -7312,7 +7313,8 @@ class ShareManager(manager.SchedulerDependentManager):
                 share['project_id'],
                 resource_type=message_field.Resource.SHARE,
                 resource_id=share_id,
-                detail=message_field.Detail.UPDATE_METADATA_SUCCESS)
+                detail=message_field.Detail.UPDATE_METADATA_SUCCESS,
+                level=message_levels.INFO)
         except Exception:
             self.message_api.create(
                 context,
@@ -7345,7 +7347,8 @@ class ShareManager(manager.SchedulerDependentManager):
                 share_network['project_id'],
                 resource_type=message_field.Resource.SHARE_NETWORK_SUBNET,
                 resource_id=share_network_subnet_id,
-                detail=message_field.Detail.UPDATE_METADATA_SUCCESS)
+                detail=message_field.Detail.UPDATE_METADATA_SUCCESS,
+                level=message_levels.INFO)
         except Exception as e:
             if isinstance(e, NotImplementedError):
                 LOG.debug("Not passing the updates of share network subnet "
