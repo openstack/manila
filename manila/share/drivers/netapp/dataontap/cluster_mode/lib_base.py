@@ -5238,7 +5238,8 @@ class NetAppCmodeFileStorageLibrary(object):
                 share_name, raise_on_not_found=False)
 
             if not existing_mount:
-                vserver_client.mount_volume(share_name)
+                vserver_client.mount_volume(
+                    share_name, share.get('mount_point_name'))
 
         return self._create_export(share, share_server, vserver,
                                    vserver_client,

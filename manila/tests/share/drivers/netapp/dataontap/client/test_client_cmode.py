@@ -5417,6 +5417,28 @@ class NetAppClientCmodeTestCase(test.TestCase):
             mock.call('volume-get-volume-path', volume_get_volume_path_args)])
         self.assertEqual(fake.VOLUME_JUNCTION_PATH_CIFS, result)
 
+    def test_get_volume_junction_path_not_found_returns_none(self):
+        na_error = netapp_api.NaApiError(
+            code=netapp_api.EAPIERROR, message="entry doesn't exist")
+        self.mock_object(self.client, 'send_request',
+                         mock.Mock(side_effect=na_error))
+
+        result = self.client.get_volume_junction_path(
+            fake.SHARE_NAME, raise_on_not_found=False)
+
+        self.assertIsNone(result)
+
+    def test_get_volume_junction_path_not_found_raises_by_default(self):
+        na_error = netapp_api.NaApiError(
+            code=netapp_api.EAPIERROR, message="entry doesn't exist")
+        self.mock_object(self.client, 'send_request',
+                         mock.Mock(side_effect=na_error))
+
+        self.assertRaises(
+            netapp_api.NaApiError,
+            self.client.get_volume_junction_path,
+            fake.SHARE_NAME)
+
     def test_mount_volume_default_junction_path(self):
 
         self.mock_object(self.client, 'send_request')

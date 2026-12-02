@@ -1096,7 +1096,8 @@ class NetAppRestClient(object):
                           'patch', body=body)
 
     @na_utils.trace
-    def get_volume_junction_path(self, volume_name, is_style_cifs=False):
+    def get_volume_junction_path(self, volume_name, is_style_cifs=False,
+                                 raise_on_not_found=True):
         """Gets a volume junction path."""
         volume = self._get_volume_by_args(vol_name=volume_name)
         vol_uuid = volume['uuid']
