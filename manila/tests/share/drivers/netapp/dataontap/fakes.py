@@ -947,7 +947,7 @@ INTERFACE_ADDRESSES_WITH_METADATA = {
     },
     LIF_ADDRESSES[1]: {
         'is_admin_only': True,
-        'preferred': False,
+        'preferred': True,
     },
 }
 
@@ -963,7 +963,7 @@ NFS_EXPORTS = [
         'path': ':'.join([LIF_ADDRESSES[1], 'fake_export_path']),
         'is_admin_only': True,
         'metadata': {
-            'preferred': False,
+            'preferred': True,
         },
     },
 ]

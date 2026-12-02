@@ -787,6 +787,45 @@ class NetAppRestCmodeClientTestCase(test.TestCase):
             fake.SHARE_AGGREGATE_NAME)
         self.assertIsNone(result)
 
+    def test_get_home_nodes_for_aggregates(self):
+        response = fake.AGGR_GET_ITER_RESPONSE_REST['records']
+        self.mock_object(self.client,
+                         '_get_aggregates',
+                         mock.Mock(return_value=response))
+
+        result = self.client.get_home_nodes_for_aggregates(
+            fake.SHARE_AGGREGATE_NAMES)
+
+        self.client._get_aggregates.assert_called_once_with(
+            aggregate_names=fake.SHARE_AGGREGATE_NAMES,
+            fields='name,home_node.name')
+        self.assertEqual({
+            'fake_aggr1': 'fake_home_node_name',
+            'fake_aggr2': 'fake_home_node_name',
+        }, result)
+
+    @ddt.data(None, [])
+    def test_get_home_nodes_for_aggregates_none_requested(self, names):
+        self.mock_object(self.client, '_get_aggregates')
+
+        result = self.client.get_home_nodes_for_aggregates(names)
+
+        self.assertEqual({}, result)
+        self.assertFalse(self.client._get_aggregates.called)
+
+    @ddt.data(netapp_api.EREST_NOT_AUTHORIZED, None)
+    def test_get_home_nodes_for_aggregates_error(self, code):
+        self.mock_object(self.client, '_get_aggregates',
+                         mock.Mock(side_effect=self._mock_api_error(code)))
+        if code:
+            result = self.client.get_home_nodes_for_aggregates(
+                fake.SHARE_AGGREGATE_NAMES)
+            self.assertEqual({}, result)
+        else:
+            self.assertRaises(netapp_api.api.NaApiError,
+                              self.client.get_home_nodes_for_aggregates,
+                              fake.SHARE_AGGREGATE_NAMES)
+
     @ddt.data({'types': {'FCAL'}, 'expected': ['FCAL']},
               {'types': {'SATA', 'SSD'}, 'expected': ['SATA', 'SSD']}, )
     @ddt.unpack
@@ -9110,6 +9149,76 @@ class NetAppRestCmodeClientTestCase(test.TestCase):
                          mock.Mock(return_value=response))
         result = self.client.get_storage_failover_partner("fake_node")
         self.assertEqual(result, "partner_node")
+
+    def test_get_storage_failover_partner_no_ha(self):
+        """Single-node cluster returns None (empty partners list)."""
+        self.mock_object(self.client,
+                         '_get_cluster_node_uuid',
+                         mock.Mock(return_value=fake.FAKE_UUID))
+        response = {'ha': {'partners': []}}
+        self.mock_object(self.client,
+                         'send_request',
+                         mock.Mock(return_value=response))
+        result = self.client.get_storage_failover_partner("fake_node")
+        self.assertIsNone(result)
+
+    def test_get_cluster_nodes_with_status_and_partner_info(self):
+        api_response = {
+            'records': [
+                {'name': fake.NODE_NAME, 'state': 'up',
+                 'ha': {'partners': [{'name': fake.NODE_NAME2}]}},
+                {'name': fake.NODE_NAME2, 'state': 'up',
+                 'ha': {'partners': [{'name': fake.NODE_NAME}]}},
+            ]
+        }
+        self.mock_object(self.client, 'send_request',
+                         mock.Mock(return_value=api_response))
+
+        result = self.client.get_cluster_nodes_with_status_and_partner_info()
+
+        self.client.send_request.assert_called_once_with(
+            '/cluster/nodes', 'get',
+            query={'fields': 'name,state,ha.partners.name'})
+        expected = [
+            {'name': fake.NODE_NAME, 'state': 'up',
+             'partner': fake.NODE_NAME2},
+            {'name': fake.NODE_NAME2, 'state': 'up',
+             'partner': fake.NODE_NAME},
+        ]
+        self.assertEqual(expected, result)
+
+    def test_get_cluster_nodes_with_status_and_partner_info_no_partner(self):
+        api_response = {
+            'records': [
+                {'name': fake.NODE_NAME, 'state': 'up', 'ha': {}},
+            ]
+        }
+        self.mock_object(self.client, 'send_request',
+                         mock.Mock(return_value=api_response))
+
+        result = self.client.get_cluster_nodes_with_status_and_partner_info()
+
+        expected = [{'name': fake.NODE_NAME, 'state': 'up',
+                     'partner': None}]
+        self.assertEqual(expected, result)
+
+    @ddt.data('taken_over', 'degraded', 'down', None)
+    def test_get_cluster_nodes_status_partner_info_unusable_state(
+            self, state):
+        api_response = {
+            'records': [
+                {'name': fake.NODE_NAME, 'state': state,
+                 'ha': {'partners': [{'name': fake.NODE_NAME2}]}},
+            ]
+        }
+        self.mock_object(self.client, 'send_request',
+                         mock.Mock(return_value=api_response))
+
+        result = self.client.get_cluster_nodes_with_status_and_partner_info()
+
+        expected = [{'name': fake.NODE_NAME, 'state': 'down',
+                     'partner': fake.NODE_NAME2}]
+        self.assertEqual(expected, result)
 
     def test_get_migratable_data_lif_for_node(self):
         api_response = fake.GENERIC_NETWORK_INTERFACES_GET_REPONSE

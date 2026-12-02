@@ -2930,6 +2930,15 @@ class NetAppFileStorageLibraryTestCase(test.TestCase):
         mock_get_admin_addresses_for_share_server = self.mock_object(
             self.library, '_get_admin_addresses_for_share_server',
             mock.Mock(return_value=[fake.LIF_ADDRESSES[1]]))
+        mock_get_ha_info = self.mock_object(
+            self.library._client,
+            'get_cluster_nodes_with_status_and_partner_info',
+            mock.Mock(return_value=[
+                {'name': fake.CLUSTER_NODES[0],
+                 'partner': fake.CLUSTER_NODES[1], 'state': 'up'},
+                {'name': fake.CLUSTER_NODES[1],
+                 'partner': fake.CLUSTER_NODES[0], 'state': 'up'},
+            ]))
 
         result = self.library._get_export_addresses_with_metadata(
             fake.SHARE, fake.SHARE_SERVER, fake.LIFS, fake.SHARE['host'])
@@ -2937,6 +2946,7 @@ class NetAppFileStorageLibraryTestCase(test.TestCase):
         self.assertEqual(fake.INTERFACE_ADDRESSES_WITH_METADATA, result)
         mock_get_admin_addresses_for_share_server.assert_called_once_with(
             fake.SHARE_SERVER)
+        mock_get_ha_info.assert_called_once_with()
         if is_flexgroup:
             mock_get_aggr_flexgroup.assert_called_once_with(fake.POOL_NAME)
             mock_get_aggregate_node.assert_called_once_with(
@@ -2944,6 +2954,41 @@ class NetAppFileStorageLibraryTestCase(test.TestCase):
         else:
             mock_get_aggregate_node.assert_called_once_with(
                 fake.POOL_NAME, None)
+
+    def test_get_export_addresses_with_metadata_other_ha_pair(self):
+        interfaces = (
+            {'address': '10.0.0.1', 'home-node': 'node1'},
+            {'address': '10.0.0.2', 'home-node': 'node2'},
+            {'address': '10.0.0.3', 'home-node': 'node3'},
+        )
+        cluster_client = mock.Mock()
+        get_nodes = (
+            cluster_client.get_cluster_nodes_with_status_and_partner_info)
+        get_nodes.return_value = [
+            {'name': 'node1', 'partner': 'node2', 'state': 'up'},
+            {'name': 'node2', 'partner': 'node1', 'state': 'up'},
+            {'name': 'node3', 'partner': 'node4', 'state': 'up'},
+            {'name': 'node4', 'partner': 'node3', 'state': 'up'},
+        ]
+        self.mock_object(
+            self.library, '_is_flexgroup_pool', mock.Mock(return_value=False))
+        self.mock_object(
+            self.library, '_get_aggregate_node',
+            mock.Mock(return_value='node1'))
+        self.mock_object(
+            self.library, '_get_admin_addresses_for_share_server',
+            mock.Mock(return_value=[]))
+
+        result = self.library._get_export_addresses_with_metadata(
+            fake.SHARE, fake.SHARE_SERVER, interfaces, fake.SHARE['host'],
+            cluster_client=cluster_client)
+
+        expected = {
+            '10.0.0.1': {'is_admin_only': False, 'preferred': True},
+            '10.0.0.2': {'is_admin_only': False, 'preferred': True},
+            '10.0.0.3': {'is_admin_only': False, 'preferred': False},
+        }
+        self.assertEqual(expected, result)
 
     def test_get_export_addresses_with_metadata_node_unknown(self):
 
@@ -2985,14 +3030,16 @@ class NetAppFileStorageLibraryTestCase(test.TestCase):
     @ddt.data(True, False)
     def test_sort_export_locations_by_preferred_paths(self, reverse):
 
-        export_locations = copy.copy(fake.NFS_EXPORTS)
+        expected = copy.deepcopy(fake.NFS_EXPORTS)
+        expected[1]['metadata']['preferred'] = False
+        export_locations = copy.deepcopy(expected)
         if reverse:
             export_locations.reverse()
 
         result = self.library._sort_export_locations_by_preferred_paths(
             export_locations)
 
-        self.assertEqual(fake.NFS_EXPORTS, result)
+        self.assertEqual(expected, result)
 
     def test_remove_export(self):
 

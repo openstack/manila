@@ -2229,6 +2229,63 @@ class NetAppClientCmodeTestCase(test.TestCase):
 
         self.assertIsNone(result)
 
+    def test_get_home_nodes_for_aggregates(self):
+
+        api_response = netapp_api.NaElement(
+            fake.AGGR_GET_NODE_RESPONSE).get_child_by_name(
+            'attributes-list').get_children()
+        self.mock_object(self.client,
+                         '_get_aggregates',
+                         mock.Mock(return_value=api_response))
+
+        result = self.client.get_home_nodes_for_aggregates(
+            fake.SHARE_AGGREGATE_NAMES)
+
+        desired_attributes = {
+            'aggr-attributes': {
+                'aggregate-name': None,
+                'aggr-ownership-attributes': {
+                    'home-name': None,
+                },
+            },
+        }
+        self.client._get_aggregates.assert_called_once_with(
+            aggregate_names=fake.SHARE_AGGREGATE_NAMES,
+            desired_attributes=desired_attributes)
+        self.assertEqual({fake.SHARE_AGGREGATE_NAME: fake.NODE_NAME}, result)
+
+    @ddt.data(None, [])
+    def test_get_home_nodes_for_aggregates_none_requested(self, names):
+
+        self.mock_object(self.client, '_get_aggregates')
+
+        result = self.client.get_home_nodes_for_aggregates(names)
+
+        self.assertEqual({}, result)
+        self.assertFalse(self.client._get_aggregates.called)
+
+    def test_get_home_nodes_for_aggregates_api_not_found(self):
+
+        self.mock_object(self.client,
+                         'send_iter_request',
+                         mock.Mock(side_effect=self._mock_api_error(
+                             netapp_api.EAPINOTFOUND)))
+
+        result = self.client.get_home_nodes_for_aggregates(
+            fake.SHARE_AGGREGATE_NAMES)
+
+        self.assertEqual({}, result)
+
+    def test_get_home_nodes_for_aggregates_api_error(self):
+
+        self.mock_object(self.client,
+                         'send_iter_request',
+                         self._mock_api_error())
+
+        self.assertRaises(netapp_api.NaApiError,
+                          self.client.get_home_nodes_for_aggregates,
+                          fake.SHARE_AGGREGATE_NAMES)
+
     def test_get_cluster_aggregate_attributes(self):
         self.mock_object(self.client, 'features',
                          mock.Mock(NAE_SUPPORT=True))
@@ -10426,6 +10483,71 @@ class NetAppClientCmodeTestCase(test.TestCase):
 
         result = self.client.get_storage_failover_partner("fake_node")
         self.assertEqual("fake_partner_node", result)
+
+    @staticmethod
+    def _get_nodes_health_response(nodes):
+        """Build a system-node-get-iter response from (name, healthy)."""
+        api_response = netapp_api.NaElement('results')
+        attributes = netapp_api.NaElement('attributes-list')
+        for name, healthy in nodes:
+            node_info = netapp_api.NaElement('node-details-info')
+            node_info.add_new_child('node', name)
+            node_info.add_new_child('is-node-healthy', healthy)
+            attributes.add_child_elem(node_info)
+        api_response.add_child_elem(attributes)
+        return api_response
+
+    @ddt.data(
+        # Healthy node with a partner.
+        {'nodes': [(fake.NODE_NAME, 'true')],
+         'partners': [fake.NODE_NAME2],
+         'expected': [{'name': fake.NODE_NAME, 'state': 'up',
+                       'partner': fake.NODE_NAME2}]},
+        # Unhealthy node is reported as down.
+        {'nodes': [(fake.NODE_NAME, 'false')],
+         'partners': [fake.NODE_NAME2],
+         'expected': [{'name': fake.NODE_NAME, 'state': 'down',
+                       'partner': fake.NODE_NAME2}]},
+        # Single-node cluster: cf-get-partner fails, partner must be None.
+        {'nodes': [(fake.NODE_NAME, 'true')],
+         'partners': [netapp_api.NaApiError()],
+         'expected': [{'name': fake.NODE_NAME, 'state': 'up',
+                       'partner': None}]},
+        # Partner lookup fails on the down node, so its partner comes from
+        # the reverse relationship reported by the healthy node.
+        {'nodes': [(fake.NODE_NAME, 'false'), (fake.NODE_NAME2, 'true')],
+         'partners': [netapp_api.NaApiError(message='RPC unavailable'),
+                      fake.NODE_NAME],
+         'expected': [{'name': fake.NODE_NAME, 'state': 'down',
+                       'partner': fake.NODE_NAME2},
+                      {'name': fake.NODE_NAME2, 'state': 'up',
+                       'partner': fake.NODE_NAME}]},
+        # Partner lookup fails on every node: nothing to derive it from.
+        {'nodes': [(fake.NODE_NAME, 'false'), (fake.NODE_NAME2, 'false')],
+         'partners': [netapp_api.NaApiError(message='RPC unavailable'),
+                      netapp_api.NaApiError(message='RPC unavailable')],
+         'expected': netapp_api.NaApiError},
+    )
+    @ddt.unpack
+    def test_get_cluster_nodes_with_status_and_partner_info(
+            self, nodes, partners, expected):
+        self.mock_object(
+            self.client, 'send_iter_request',
+            mock.Mock(return_value=self._get_nodes_health_response(nodes)))
+        self.mock_object(self.client, 'get_storage_failover_partner',
+                         mock.Mock(side_effect=partners))
+
+        if expected is netapp_api.NaApiError:
+            self.assertRaises(
+                netapp_api.NaApiError,
+                self.client.get_cluster_nodes_with_status_and_partner_info)
+        else:
+            result = (
+                self.client.get_cluster_nodes_with_status_and_partner_info())
+            self.assertEqual(expected, result)
+
+        self.client.get_storage_failover_partner.assert_has_calls(
+            [mock.call(name) for name, _ in nodes])
 
     def test_get_migratable_data_lif_for_node(self):
         api_response = netapp_api.NaElement(

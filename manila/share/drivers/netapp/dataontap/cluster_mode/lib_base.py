@@ -2486,6 +2486,22 @@ class NetAppCmodeFileStorageLibrary(object):
             if home_node:
                 home_node_set.add(home_node)
 
+        # A path is preferred when the LIF and volume are in the same HA
+        # pair, even if their home nodes differ.
+        preferred_node_set = set(home_node_set)
+        if home_node_set:
+            desired_client = cluster_client or self._client
+            nodes_with_partner_info = (
+                desired_client
+                .get_cluster_nodes_with_status_and_partner_info())
+            for node_info in nodes_with_partner_info:
+                node = node_info['name']
+                partner = node_info.get('partner')
+                if node in home_node_set or partner in home_node_set:
+                    preferred_node_set.add(node)
+                    if partner:
+                        preferred_node_set.add(partner)
+
         # Get admin LIF addresses so we can identify admin export locations
         admin_addresses = self._get_admin_addresses_for_share_server(
             share_server)
@@ -2496,7 +2512,7 @@ class NetAppCmodeFileStorageLibrary(object):
             address = interface['address']
             is_admin_only = address in admin_addresses
 
-            preferred = interface.get('home-node') in home_node_set
+            preferred = interface.get('home-node') in preferred_node_set
 
             addresses[address] = {
                 'is_admin_only': is_admin_only,
