@@ -322,6 +322,25 @@ class NetAppApiServerZapiClientTests(test.TestCase):
                                       na_element)
         self.assertEqual('unknown', exception.code)
 
+    def test_invoke_elem_auth_failure(self):
+        """Tests that a 401 response raises a clear authentication error."""
+        na_element = fake.FAKE_NA_ELEMENT
+        self.mock_object(self.root, '_create_request', mock.Mock(
+            return_value=fake.FAKE_NA_ELEMENT))
+        self.mock_object(api, 'LOG')
+        self.root._session = fake.FAKE_HTTP_SESSION
+        self.mock_object(self.root, '_build_session')
+
+        response = mock.Mock()
+        response.status_code = 401
+        self.mock_object(self.root._session, 'post',
+                         mock.Mock(return_value=response))
+
+        exc = self.assertRaises(api.NaApiError, self.root.invoke_elem,
+                                na_element)
+        self.assertEqual('EAUTHENTICATION', exc.code)
+        self.assertIn('netapp_login', exc.message)
+
     @ddt.data({'trace_enabled': False,
                'trace_pattern': '(.*)', 'log': False},
               {'trace_enabled': True,
@@ -427,6 +446,23 @@ class NetAppApiServerRestClientTests(test.TestCase):
                                       na_element)
         self.assertEqual('unknown', exception.code)
         self.assertTrue(self.root._get_base_url.called)
+        self.root._get_request_info.assert_called_once_with(
+            element_name, self.root._session)
+
+    def test_invoke_elem_auth_failure(self):
+        """Tests that a 401 response raises a clear authentication error."""
+        na_element = fake.FAKE_NA_ELEMENT
+        element_name = fake.FAKE_NA_ELEMENT.get_name()
+
+        response = mock.Mock()
+        response.status_code = 401
+        self._setup_mocks_for_invoke_element(
+            mock_post_action=mock.Mock(return_value=response))
+
+        exc = self.assertRaises(api.NaApiError, self.root.invoke_elem,
+                                na_element)
+        self.assertEqual('EAUTHENTICATION', exc.code)
+        self.assertIn('netapp_login', exc.message)
         self.root._get_request_info.assert_called_once_with(
             element_name, self.root._session)
 
