@@ -4028,6 +4028,7 @@ class NetAppCmodeFileStorageLibrary(object):
         :return: A dict with the replica information.
         """
         extra_specs = share_types.get_extra_specs_from_share(replica)
+        extra_specs = self._remap_standard_boolean_extra_specs(extra_specs)
         provisioning_options = self._get_provisioning_options(extra_specs)
         replica_name = self._get_backend_share_name(replica['id'])
         vserver = dm_session.get_vserver_from_share(replica)

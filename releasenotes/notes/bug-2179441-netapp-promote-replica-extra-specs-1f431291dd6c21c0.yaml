@@ -1,0 +1,9 @@
+---
+fixes:
+  - |
+    NetApp ONTAP driver `bug #2179441
+    <https://bugs.launchpad.net/manila/+bug/2179441>`_:
+    Fixed an issue where the standard dedupe, compression and
+    thin_provisioning extra specs were not honored when promoting a
+    share replica, which caused the driver to try to disable storage
+    efficiency on the destination volume.
