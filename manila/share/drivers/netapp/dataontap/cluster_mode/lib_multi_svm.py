@@ -3161,3 +3161,9 @@ class NetAppCmodeMultiSVMFileStorageLibrary(
                             "data LIF limit {%(lif_limit)s}") % msg_args
                     LOG.error(msg)
                     raise exception.NetAppException(msg)
+            else:
+                msg = _("Data LIF details for node %(node)s were not "
+                        "found; cannot verify data LIF limit for its HA "
+                        "pair.") % {'node': node}
+                LOG.error(msg)
+                raise exception.NetAppException(msg)

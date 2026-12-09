@@ -1,0 +1,9 @@
+---
+fixes:
+  - |
+    `NetApp Driver bug #2180221
+    <https://bugs.launchpad.net/manila/+bug/2180221>`_: The NetApp ONTAP
+    HA-pair data LIF limit check now fails when LIF details for a node are
+    missing, instead of skipping that node. This keeps
+    ``netapp_restrict_lif_creation_per_ha_pair`` from being bypassed by a
+    partial response.
