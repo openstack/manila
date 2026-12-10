@@ -22,4 +22,6 @@
    :platform: Unix
 """
 
-from manila import monkey_patch; monkey_patch.patch()  # noqa
+import manila.utils
+
+manila.utils.init_service_backend()

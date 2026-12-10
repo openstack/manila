@@ -60,17 +60,73 @@ service_opts = [
     cfg.HostAddressOpt('osapi_share_listen',
                        default="::",
                        help='IP address for OpenStack Share API to listen '
-                            'on.'),
+                            'on.',
+                       deprecated_for_removal=True,
+                       deprecated_since='2027.1',
+                       deprecated_reason='The built-in WSGI server has been '
+                                         'removed; socket binding is now '
+                                         'handled by the external WSGI '
+                                         'server in front of manila-api. '
+                                         'This option is a no-op.'),
     cfg.PortOpt('osapi_share_listen_port',
                 default=8786,
-                help='Port for OpenStack Share API to listen on.'),
+                help='Port for OpenStack Share API to listen on.',
+                deprecated_for_removal=True,
+                deprecated_since='2027.1',
+                deprecated_reason='The built-in WSGI server has been '
+                                  'removed; the listening port is now '
+                                  'configured on the external WSGI server '
+                                  'in front of manila-api. This option is '
+                                  'a no-op.'),
     cfg.IntOpt('osapi_share_workers',
                default=1,
-               help='Number of workers for OpenStack Share API service.'),
+               help='Number of workers for OpenStack Share API service.',
+               deprecated_for_removal=True,
+               deprecated_since='2027.1',
+               deprecated_reason='The built-in WSGI server has been '
+                                 'removed; the number of workers is now '
+                                 'configured on the external WSGI server '
+                                 'in front of manila-api. This option is '
+                                 'a no-op.'),
     cfg.BoolOpt('osapi_share_use_ssl',
                 default=False,
                 help='Wraps the socket in a SSL context if True is set. '
-                     'A certificate file and key file must be specified.'),
+                     'A certificate file and key file must be specified.',
+                deprecated_for_removal=True,
+                deprecated_since='2027.1',
+                deprecated_reason='The built-in WSGI server has been '
+                                  'removed; TLS termination is now handled '
+                                  'by the external WSGI server or proxy in '
+                                  'front of manila-api. This option is a '
+                                  'no-op.'),
+    cfg.BoolOpt('tcp_keepalive',
+                default=True,
+                help="Sets the value of TCP_KEEPALIVE (True/False) for each "
+                     "server socket.",
+                deprecated_for_removal=True,
+                deprecated_since='2027.1',
+                deprecated_reason="The built-in WSGI server has been removed; "
+                                  "TCP keepalive settings must be configured "
+                                  "on the external WSGI server in front of "
+                                  "manila-api. This option is a no-op."),
+    cfg.IntOpt('tcp_keepalive_interval',
+               help="Sets the value of TCP_KEEPINTVL in seconds for each "
+                    "server socket. Not supported on OS X.",
+               deprecated_for_removal=True,
+               deprecated_since='2027.1',
+               deprecated_reason="The built-in WSGI server has been removed; "
+                                 "TCP keepalive settings must be configured "
+                                 "on the external WSGI server in front of "
+                                 "manila-api. This option is a no-op."),
+    cfg.IntOpt('tcp_keepalive_count',
+               help="Sets the value of TCP_KEEPCNT for each "
+                    "server socket. Not supported on OS X.",
+               deprecated_for_removal=True,
+               deprecated_since='2027.1',
+               deprecated_reason="The built-in WSGI server has been removed; "
+                                 "TCP keepalive settings must be configured "
+                                 "on the external WSGI server in front of "
+                                 "manila-api. This option is a no-op."),
 ]
 
 CONF = cfg.CONF
@@ -337,117 +393,6 @@ class Service(service.Service):
             if (svc['state'] == 'stopped' and
                     not utils.service_is_up(svc)):
                 db.service_destroy(ctxt, svc['id'])
-
-
-class WSGIService(service.ServiceBase):
-    """Provides ability to launch API from a 'paste' configuration."""
-
-    def __init__(self, name, loader=None):
-        """Initialize, but do not start the WSGI server.
-
-        :param name: The name of the WSGI server given to the loader.
-        :param loader: Loads the WSGI application using the given name.
-        :returns: None
-
-        """
-        from manila import monkey_patch
-        if not monkey_patch.is_patched():
-            raise RuntimeError(
-                "The built-in WSGI server requires the eventlet backend. "
-                "Deploy manila-api with an external WSGI server (uWSGI, "
-                "gunicorn, or Apache mod_wsgi) instead."
-            )
-        from oslo_service import wsgi
-
-        self.name = name
-        self.manager = self._get_manager()
-        self.loader = loader or wsgi.Loader(CONF)
-        if not rpc.initialized():
-            rpc.init(CONF)
-        self.app = self.loader.load_app(name)
-        self.host = getattr(CONF, '%s_listen' % name, "0.0.0.0")  # nosec B104
-        self.port = getattr(CONF, '%s_listen_port' % name, 0)
-        self.workers = getattr(CONF, '%s_workers' % name, None)
-        self.use_ssl = getattr(CONF, '%s_use_ssl' % name, False)
-        if self.workers is not None and self.workers < 1:
-            LOG.warning(
-                "Value of config option %(name)s_workers must be integer "
-                "greater than 1.  Input value ignored.", {'name': name})
-            # Reset workers to default
-            self.workers = None
-
-        self.server = wsgi.Server(
-            CONF,
-            name,
-            self.app,
-            host=self.host,
-            port=self.port,
-            use_ssl=self.use_ssl
-        )
-
-    def _get_manager(self):
-        """Initialize a Manager object appropriate for this service.
-
-        Use the service name to look up a Manager subclass from the
-        configuration and initialize an instance. If no class name
-        is configured, just return None.
-
-        :returns: a Manager instance, or None.
-
-        """
-        fl = '%s_manager' % self.name
-        if fl not in CONF:
-            return None
-
-        manager_class_name = CONF.get(fl, None)
-        if not manager_class_name:
-            return None
-
-        manager_class = importutils.import_class(manager_class_name)
-        return manager_class()
-
-    def start(self):
-        """Start serving this service using loaded configuration.
-
-        Also, retrieve updated port number in case '0' was passed in, which
-        indicates a random port should be used.
-
-        :returns: None
-
-        """
-        LOG.warning(
-            'The built-in eventlet-based WSGI server is deprecated and '
-            'will be removed in a future release. Deploy the manila-api '
-            'service with an external WSGI server such as uWSGI, '
-            'gunicorn, or Apache mod_wsgi instead.')
-        setup_profiler(self.name, self.host)
-        if self.manager:
-            self.manager.init_host()
-        self.server.start()
-        self.port = self.server.port
-
-    def stop(self):
-        """Stop serving this API.
-
-        :returns: None
-
-        """
-        self.server.stop()
-
-    def wait(self):
-        """Wait for the service to stop serving this API.
-
-        :returns: None
-
-        """
-        self.server.wait()
-
-    def reset(self):
-        """Reset server pool size to default.
-
-        :returns: None
-        """
-        self.server.reset()
 
 
 def process_launcher():

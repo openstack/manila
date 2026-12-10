@@ -98,7 +98,7 @@ import manila.share.hook
 import manila.share.manager
 import manila.volume
 import manila.volume.cinder
-import manila.wsgi.eventlet_server
+import manila.wsgi.common
 
 # List of *all* options in [DEFAULT] namespace of manila.
 # Any new option list or option needs to be registered here.
@@ -207,7 +207,7 @@ _global_opt_lists = [
     manila.share.hook.hook_options,
     manila.share.manager.share_manager_opts,
     manila.volume._volume_opts,
-    manila.wsgi.eventlet_server.socket_opts,
+    manila.wsgi.common.wsgi_opts,
     manila.share.drivers.vastdata.driver.OPTS,
 ]
 

@@ -192,6 +192,35 @@ class LazyPluggable(object):
         return getattr(backend, key)
 
 
+def init_service_backend():
+    """Initialize the native threading backend for oslo.service.
+
+    oslo.service defaults to its eventlet backend and locks in a backend
+    the first time one of its components is used, which happens as a side
+    effect of importing oslo.messaging. Select the threading backend
+    explicitly, before anything else is imported, so that services and
+    the API never run on eventlet.
+    """
+    import oslo_service.backend as service_backend
+    from oslo_service.backend.exceptions import BackendAlreadySelected
+    threading_backend = service_backend.BackendType.THREADING
+    try:
+        service_backend.init_backend(threading_backend)
+    except BackendAlreadySelected:
+        selected = service_backend.get_backend_type()
+        if selected != threading_backend:
+            # Expected in tooling (e.g. oslo-config-generator) that imports
+            # oslo.messaging before manila; services and the API select the
+            # backend first (see manila/cmd/__init__.py and
+            # manila/wsgi/__init__.py).
+            LOG.debug("oslo.service backend %(selected)s was selected "
+                      "before manila could select %(expected)s. Ensure "
+                      "manila initializes the service backend before "
+                      "importing oslo.messaging or oslo.service.",
+                      {'selected': selected,
+                       'expected': threading_backend})
+
+
 def monkey_patch():
     """Patch decorator.
 

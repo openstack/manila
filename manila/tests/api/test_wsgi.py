@@ -19,7 +19,6 @@
 Test WSGI basics and provide some helper functions for other WSGI tests.
 """
 
-from oslo_service import wsgi
 import routes
 import webob
 
@@ -38,7 +37,7 @@ class Test(test.TestCase):
                 start_response("200", [])
                 return ['Router result']
 
-        class Router(wsgi.Router):
+        class Router(common_wsgi.Router):
             """Test router."""
 
             def __init__(self):

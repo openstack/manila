@@ -15,7 +15,6 @@
 import ddt
 from oslo_config import cfg
 from oslo_serialization import jsonutils
-import requests
 
 from manila.tests.integrated import integrated_helpers
 
@@ -94,11 +93,9 @@ class TestHealthCheckMiddleware(integrated_helpers._IntegratedTestBase):
 
     def test_healthcheck(self):
         # We verify that we return a HTTP200 when calling api_get
-        url = 'http://%s:%s/healthcheck' % (self.osapi.host, self.osapi.port)
-        response = requests.request(
-            'GET',
-            url,
+        response = self.api.request(
+            '/healthcheck',
             headers={'Accept': 'application/json'})
-        output = jsonutils.loads(response.content)
+        output = jsonutils.loads(response.body)
         self.assertEqual(200, response.status_code)
         self.assertEqual(['OK'], output['reasons'])

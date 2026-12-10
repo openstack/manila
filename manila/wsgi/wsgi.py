@@ -19,13 +19,12 @@ from oslo_config import cfg
 from oslo_log import log as logging
 from oslo_reports import guru_meditation_report as gmr
 from oslo_reports import opts as gmr_opts
-from oslo_service import wsgi
 
-# Need to register global_opts
 from manila.common import config
 from manila import rpc
 from manila import service
 from manila import version
+from manila.wsgi import common as wsgi_common
 
 CONF = cfg.CONF
 LOG = logging.getLogger(__name__)
@@ -44,4 +43,4 @@ def initialize_application():
     rpc.init(CONF)
     service.setup_profiler("manila-api", CONF.host)
 
-    return wsgi.Loader(CONF).load_app(name='osapi_share')
+    return wsgi_common.Loader(CONF).load_app(name='osapi_share')

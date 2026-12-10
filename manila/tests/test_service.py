@@ -22,19 +22,16 @@ Unit Tests for remote procedure calls using queue
 """
 
 from datetime import timedelta
-import unittest
 from unittest import mock
 
 import ddt
 from oslo_config import cfg
-from oslo_service import wsgi
 from oslo_utils import timeutils
 
 from manila import context
 from manila import db
 from manila import exception
 from manila import manager
-from manila import monkey_patch
 from manila import service
 from manila import test
 from manila import utils
@@ -320,55 +317,3 @@ class ServiceTestCase(test.TestCase):
             if cleanup_interval_done:
                 mock_db.service_destroy.assert_called_once_with(
                     mock.ANY, service_ref_stopped['id'])
-
-
-@unittest.skipIf(
-    monkey_patch.is_patched(),
-    'Only runs under the threading backend')
-class TestWSGIServiceThreadingGuard(test.TestCase):
-
-    def test_wsgi_service_refuses_threading_backend(self):
-        self.assertRaises(RuntimeError, service.WSGIService, 'osapi_share')
-
-
-@unittest.skipUnless(
-    monkey_patch.is_patched(),
-    'WSGIService is not compatible with the threading backend')
-class TestWSGIService(test.TestCase):
-
-    def setUp(self):
-        super(TestWSGIService, self).setUp()
-        self.mock_object(wsgi.Loader, 'load_app')
-        self.test_service = service.WSGIService("test_service")
-
-    def test_service_random_port(self):
-        self.assertEqual(0, self.test_service.port)
-        self.test_service.start()
-        self.assertNotEqual(0, self.test_service.port)
-        self.test_service.stop()
-        wsgi.Loader.load_app.assert_called_once_with("test_service")
-
-    def test_reset_pool_size_to_default(self):
-        self.test_service.start()
-
-        # Stopping the service, which in turn sets pool size to 0
-        self.test_service.stop()
-        self.assertEqual(0, self.test_service.server._pool.size)
-
-        # Resetting pool size to default
-        self.test_service.reset()
-        self.test_service.start()
-        self.assertGreater(self.test_service.server._pool.size, 0)
-        wsgi.Loader.load_app.assert_called_once_with("test_service")
-
-    @mock.patch('oslo_service.wsgi.Server')
-    @mock.patch('oslo_service.wsgi.Loader')
-    def test_ssl_enabled(self, mock_loader, mock_server):
-        self.override_config('osapi_share_use_ssl', True)
-
-        service.WSGIService("osapi_share")
-        mock_server.assert_called_once_with(mock.ANY, mock.ANY, mock.ANY,
-                                            port=mock.ANY, host=mock.ANY,
-                                            use_ssl=True)
-
-        self.assertTrue(mock_loader.called)

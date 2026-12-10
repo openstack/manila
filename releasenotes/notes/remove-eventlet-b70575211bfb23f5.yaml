@@ -1,0 +1,36 @@
+---
+upgrade:
+  - |
+    The ``eventlet`` and ``greenlet`` packages are no longer required by
+    Manila. All services now use the native threading backend
+    unconditionally. The ``OS_MANILA_DISABLE_EVENTLET_PATCHING``
+    environment variable is no longer recognized.
+
+    The built-in eventlet-based WSGI server has been removed. The
+    ``manila-api`` service must be deployed behind an external WSGI
+    server such as uWSGI, gunicorn, or Apache mod_wsgi. Use the
+    ``manila.wsgi.api:application`` entry point. See the deployment
+    guide in the contributor documentation for configuration examples.
+    The ``manila-api`` console script is retained only to report this
+    change: running it now logs an error and exits with a non-zero
+    status instead of starting a server.
+  - |
+    The ``osapi_share_listen``, ``osapi_share_listen_port``,
+    ``osapi_share_workers``, ``osapi_share_use_ssl``, ``tcp_keepalive``,
+    ``tcp_keepalive_interval``, and ``tcp_keepalive_count`` options are
+    deprecated for removal. They were only consumed by the removed
+    built-in WSGI server and are now no-ops. Socket binding, listening
+    port, worker count, TCP keepalive, and TLS termination must be
+    configured on the external WSGI server in front of ``manila-api``
+    instead.
+  - |
+    Manila no longer uses the oslo.service WSGI and SSL options that only
+    applied to the removed built-in WSGI server: ``wsgi_log_format``,
+    ``tcp_keepidle``, ``wsgi_default_pool_size``, ``max_header_line``,
+    ``wsgi_keep_alive``, ``client_socket_timeout`` and
+    ``wsgi_server_debug`` in the ``[DEFAULT]`` section, and ``ca_file``,
+    ``cert_file``, ``key_file``, ``version`` and ``ciphers`` in the
+    ``[ssl]`` section. They have been removed from the sample
+    configuration file and are ignored if set. The ``api_paste_config``
+    option is now defined by Manila itself and keeps its name and
+    default value, so no configuration change is needed.

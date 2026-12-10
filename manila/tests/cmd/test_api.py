@@ -30,19 +30,14 @@ class ManilaCmdApiTestCase(test.TestCase):
     def test_main(self):
         self.mock_object(manila_api.log, 'setup')
         self.mock_object(manila_api.log, 'register_options')
-        self.mock_object(manila_api.utils, 'monkey_patch')
-        self.mock_object(manila_api.service, 'process_launcher')
-        self.mock_object(manila_api.service, 'WSGIService')
+        self.mock_object(manila_api.LOG, 'error')
 
-        manila_api.main()
+        exc = self.assertRaises(SystemExit, manila_api.main)
 
-        process_launcher = manila_api.service.process_launcher
-        process_launcher.assert_called_once_with()
-        self.assertTrue(process_launcher.return_value.launch_service.called)
-        self.assertTrue(process_launcher.return_value.wait.called)
+        self.assertEqual(1, exc.code)
         self.assertEqual('manila', CONF.project)
         self.assertEqual(version.version_string(), CONF.version)
         manila_api.log.setup.assert_called_once_with(CONF, "manila")
         manila_api.log.register_options.assert_called_once_with(CONF)
-        manila_api.utils.monkey_patch.assert_called_once_with()
-        manila_api.service.WSGIService.assert_called_once_with('osapi_share')
+        manila_api.LOG.error.assert_called_once_with(manila_api.REMOVED_MSG)
+        self.assertIn('manila.wsgi.api:application', manila_api.REMOVED_MSG)

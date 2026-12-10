@@ -235,8 +235,6 @@ function configure_manila {
 
     iniset $MANILA_CONF oslo_concurrency lock_path $MANILA_LOCK_PATH
 
-    iniset $MANILA_CONF DEFAULT wsgi_keep_alive False
-
     iniset $MANILA_CONF DEFAULT lvm_share_volume_group $SHARE_GROUP
 
     # Set the replica_state_update_interval
@@ -277,14 +275,10 @@ function configure_manila {
 
     iniset $MANILA_CONF DEFAULT manila_service_keypair_name $MANILA_SERVICE_KEYPAIR_NAME
 
-    REAL_MANILA_SERVICE_PORT=$MANILA_SERVICE_PORT
     if is_service_enabled tls-proxy; then
-        # Set the protocol to 'https', update the endpoint base and set the default port
+        # Set the protocol to 'https' and update the endpoint base
         MANILA_SERVICE_PROTOCOL="https"
         MANILA_ENDPOINT_BASE="${MANILA_ENDPOINT_BASE/http:/https:}"
-        REAL_MANILA_SERVICE_PORT=$MANILA_SERVICE_PORT_INT
-        # Set the service port for a proxy to take the original
-        iniset $MANILA_CONF DEFAULT osapi_share_listen_port $REAL_MANILA_SERVICE_PORT
         iniset $MANILA_CONF oslo_middleware enable_proxy_headers_parsing True
     fi
 
@@ -806,14 +800,9 @@ function start_manila_api {
         die $LINENO "Manila API did not start"
     fi
 
-    # Start proxies if enabled
-    #
-    # If tls-proxy is enabled, a generic http-services-tls-proxy will be set up
-    # to handle tls-termination to manila as well as all the other https
-    # services, we don't need to create our own.
-    if is_service_enabled tls-proxy; then
-        start_tls_proxy manila '*' $MANILA_SERVICE_PORT $MANILA_SERVICE_HOST $MANILA_SERVICE_PORT_INT
-    fi
+    # NOTE: uwsgi is served by Apache under /share, so when tls-proxy is
+    # enabled TLS is terminated by Apache's TLS vhost; no dedicated proxy is
+    # needed.
 }
 
 # start_rest_of_manila - starts non-api manila services

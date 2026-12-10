@@ -17,14 +17,92 @@
 
 """Utility methods for working with WSGI servers."""
 
+import os
+
+from oslo_config import cfg
+from oslo_log import log as logging
+from paste import deploy
+import routes.middleware
 import webob.dec
 import webob.exc
 
 from manila.i18n import _
 
+CONF = cfg.CONF
+LOG = logging.getLogger(__name__)
+
+wsgi_opts = [
+    cfg.StrOpt('api_paste_config',
+               default='api-paste.ini',
+               help='File name for the paste.deploy config for the '
+                    'manila API service.'),
+]
+
+CONF.register_opts(wsgi_opts)
+
 
 class Request(webob.Request):
     pass
+
+
+class Router:
+    """WSGI middleware that maps incoming requests to WSGI apps."""
+
+    def __init__(self, mapper):
+        self.map = mapper
+        self._router = routes.middleware.RoutesMiddleware(self._dispatch,
+                                                          self.map)
+
+    @webob.dec.wsgify(RequestClass=Request)
+    def __call__(self, req):
+        return self._router
+
+    @staticmethod
+    @webob.dec.wsgify(RequestClass=Request)
+    def _dispatch(req):
+        match = req.environ['wsgiorg.routing_args'][1]
+        if not match:
+            return webob.exc.HTTPNotFound()
+        app = match['controller']
+        return app
+
+
+class Loader:
+    """Used to load WSGI applications from paste configurations."""
+
+    def __init__(self, conf):
+        self.config_path = None
+
+        config_path = conf.api_paste_config
+        if not os.path.isabs(config_path):
+            self.config_path = conf.find_file(config_path)
+        elif os.path.exists(config_path):
+            self.config_path = config_path
+
+        if not self.config_path:
+            raise ConfigNotFound(path=config_path)
+
+    def load_app(self, name):
+        try:
+            LOG.debug("Loading app %(name)s from %(path)s",
+                      {'name': name, 'path': self.config_path})
+            return deploy.loadapp("config:%s" % self.config_path, name=name)
+        except LookupError:
+            LOG.exception("Couldn't lookup app: %s", name)
+            raise PasteAppNotFound(name=name, path=self.config_path)
+
+
+class ConfigNotFound(Exception):
+    def __init__(self, path):
+        msg = _('Could not find config at %(path)s') % {'path': path}
+        super().__init__(msg)
+
+
+class PasteAppNotFound(Exception):
+    def __init__(self, name, path):
+        msg = (_("Could not load paste app '%(name)s' from %(path)s") %
+               {'name': name, 'path': path})
+        super().__init__(msg)
 
 
 class Application(object):

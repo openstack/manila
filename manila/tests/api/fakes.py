@@ -13,7 +13,6 @@
 #    License for the specific language governing permissions and limitations
 #    under the License.
 
-from oslo_service import wsgi
 from oslo_utils import timeutils
 from oslo_utils import uuidutils
 import routes
@@ -29,6 +28,7 @@ from manila.api.v2 import router as router
 from manila.common import constants
 from manila import context
 from manila import exception
+from manila.wsgi import common as wsgi_common
 
 
 CONTEXT = context.get_admin_context()
@@ -43,7 +43,7 @@ class Context(object):
     pass
 
 
-class FakeRouter(wsgi.Router):
+class FakeRouter(wsgi_common.Router):
     def __init__(self, ext_mgr=None):
         pass
 
@@ -99,7 +99,7 @@ class HTTPRequest(os_wsgi.Request):
         return out
 
 
-class TestRouter(wsgi.Router):
+class TestRouter(wsgi_common.Router):
     def __init__(self, controller):
         mapper = routes.Mapper()
         mapper.resource("test", "tests",
