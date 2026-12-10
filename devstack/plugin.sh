@@ -74,7 +74,12 @@ function cleanup_manila {
     _clean_zfsonlinux_data
     _clean_ip_tables
 
-    remove_uwsgi_config "$MANILA_UWSGI_CONF" "$MANILA_WSGI"
+    if [[ "$MANILA_WSGI_SERVER" != "gunicorn" ]]; then
+        remove_uwsgi_config "$MANILA_UWSGI_CONF" "$MANILA_WSGI"
+    else
+        disable_apache_site manila-api
+        restart_apache_server
+    fi
 }
 
 # configure_backends - Configures backends enabled by MANILA_ENABLED_BACKENDS
@@ -291,7 +296,24 @@ function configure_manila {
     set_config_opts DEFAULT
     set_backend_availability_zones $MANILA_ENABLED_BACKENDS
 
-    write_uwsgi_config "$MANILA_UWSGI_CONF" "$MANILA_WSGI" "/share" "" "manila-api"
+    if [[ "$MANILA_WSGI_SERVER" != "gunicorn" ]]; then
+        write_uwsgi_config "$MANILA_UWSGI_CONF" "$MANILA_WSGI" "/share" "" "manila-api"
+    else
+        # Gunicorn binds the (internal) service port directly. Proxy the
+        # public /share endpoint through Apache so the URL in the keystone
+        # catalog stays unchanged, just like the uwsgi setup does.
+        local gunicorn_port=$MANILA_SERVICE_PORT
+        if is_service_enabled tls-proxy; then
+            gunicorn_port=$MANILA_SERVICE_PORT_INT
+        fi
+        write_local_proxy_http_config manila-api \
+            "http://$MANILA_SERVICE_HOST:$gunicorn_port/" "/share/"
+        local apache_conf
+        apache_conf=$(apache_site_config_for manila-api)
+        # also map the bare /share path used for version discovery
+        echo "ProxyPass \"/share\" \"http://$MANILA_SERVICE_HOST:$gunicorn_port/\" retry=0 acquire=1" | sudo tee -a $apache_conf
+        restart_apache_server
+    fi
 
     if [[ "$MANILA_ENFORCE_NEW_DEFAULTS" == True ]] ; then
         iniset $MANILA_CONF oslo_policy enforce_new_defaults true
@@ -755,6 +777,10 @@ function install_manila {
         fi
     fi
 
+    if [[ "$MANILA_WSGI_SERVER" == "gunicorn" ]]; then
+        pip_install gunicorn
+    fi
+
 }
 
 #configure_samba - Configure node as Samba server
@@ -791,8 +817,18 @@ function configure_samba {
 
 # start_manila_api - starts manila API services and checks its availability
 function start_manila_api {
-    echo "Deploying with UWSGI"
-    run_process m-api "$(which uwsgi) --ini $MANILA_UWSGI_CONF --procname-prefix manila-api"
+    if [[ "$MANILA_WSGI_SERVER" == "gunicorn" ]]; then
+        echo "Deploying with gunicorn"
+        local bind_port=$MANILA_SERVICE_PORT
+        if is_service_enabled tls-proxy; then
+            bind_port=$MANILA_SERVICE_PORT_INT
+        fi
+        local bind_addr=$MANILA_SERVICE_HOST:$bind_port
+        run_process m-api "$(which gunicorn) --env MANILA_WSGI_IGNORE_ARGV=true --bind $bind_addr --workers ${API_WORKERS:-2} $MANILA_WSGI"
+    else
+        echo "Deploying with UWSGI"
+        run_process m-api "$(which uwsgi) --ini $MANILA_UWSGI_CONF --procname-prefix manila-api"
+    fi
 
     echo "Waiting for Manila API to start..."
 

@@ -38,13 +38,22 @@ Create ``/etc/manila/gunicorn.conf.py``:
 
 Start the service::
 
-    gunicorn manila.wsgi.api:application \
+    MANILA_WSGI_IGNORE_ARGV=true gunicorn manila.wsgi.api:application \
         --config /etc/manila/gunicorn.conf.py
 
-To run behind Apache as a reverse proxy, bind gunicorn to a unix socket
-or a local port and use ``mod_proxy_http``::
+Gunicorn leaves its own command-line flags in ``sys.argv``. Manila's
+WSGI entry point passes ``sys.argv`` to oslo.config by default, so
+unknown flags such as ``--config`` would abort startup. Set
+``MANILA_WSGI_IGNORE_ARGV=true`` in the environment to make the entry
+point ignore ``sys.argv`` and load ``manila.conf`` from the default
+search paths instead.
 
-    ProxyPass "/share" "http://127.0.0.1:8786" retry=0
+To run behind Apache as a reverse proxy, bind gunicorn to a local port
+and use ``mod_proxy_http``. Map the public ``/share`` location to the
+root of the application so that the URL prefix is stripped::
+
+    ProxyPass "/share/" "http://127.0.0.1:8786/" retry=0
+    ProxyPass "/share" "http://127.0.0.1:8786/" retry=0
 
 Gunicorn supports ``SIGHUP`` for graceful config reload and ``SIGTERM``
 for graceful shutdown.

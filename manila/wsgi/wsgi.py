@@ -13,6 +13,7 @@
 """Manila OS API WSGI application."""
 
 
+import os
 import sys
 
 from oslo_config import cfg
@@ -33,7 +34,11 @@ LOG = logging.getLogger(__name__)
 def initialize_application():
     logging.register_options(CONF)
     gmr_opts.set_defaults(CONF)
-    CONF(sys.argv[1:], project="manila", version=version.version_string())
+    # WSGI servers such as Gunicorn can set this flag to prevent their
+    # command-line options from being parsed as Oslo configuration options.
+    ignore_argv = os.environ.get('MANILA_WSGI_IGNORE_ARGV') == 'true'
+    argv = [] if ignore_argv else sys.argv[1:]
+    CONF(argv, project="manila", version=version.version_string())
     config.verify_share_protocols()
     config.set_lib_defaults()
     logging.setup(CONF, "manila")

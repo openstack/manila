@@ -22,6 +22,8 @@ from manila.wsgi import wsgi
 class WSGITestCase(test.TestCase):
 
     def test_initialize_application(self):
+        self.mock_object(
+            wsgi.sys, 'argv', ['uwsgi', '--config-file', '/etc/manila.conf'])
         self.mock_object(wsgi.logging, 'register_options')
         self.mock_object(wsgi.cfg.ConfigOpts, '__call__')
         self.mock_object(wsgi.config, 'verify_share_protocols')
@@ -36,10 +38,28 @@ class WSGITestCase(test.TestCase):
             result)
         wsgi.logging.register_options.assert_called_once_with(mock.ANY)
         wsgi.cfg.ConfigOpts.__call__.assert_called_once_with(
-            mock.ANY, project="manila", version=wsgi.version.version_string())
+            ['--config-file', '/etc/manila.conf'], project="manila",
+            version=wsgi.version.version_string())
         wsgi.config.verify_share_protocols.assert_called_once_with()
         wsgi.logging.setup.assert_called_once_with(mock.ANY, "manila")
         wsgi.rpc.init.assert_called_once_with(mock.ANY)
         wsgi.wsgi_common.Loader.assert_called_once_with(mock.ANY)
         wsgi.wsgi_common.Loader.return_value.load_app.assert_called_once_with(
             name='osapi_share')
+
+    def test_initialize_application_gunicorn(self):
+        self.mock_object(
+            wsgi.sys, 'argv', ['custom-gunicorn', '--bind', '127.0.0.1:18786'])
+        self.mock_object(wsgi.os, 'environ',
+                         {'MANILA_WSGI_IGNORE_ARGV': 'true'})
+        self.mock_object(wsgi.logging, 'register_options')
+        self.mock_object(wsgi.cfg.ConfigOpts, '__call__')
+        self.mock_object(wsgi.config, 'verify_share_protocols')
+        self.mock_object(wsgi.logging, 'setup')
+        self.mock_object(wsgi.rpc, 'init')
+        self.mock_object(wsgi.wsgi_common, 'Loader')
+
+        wsgi.initialize_application()
+
+        wsgi.cfg.ConfigOpts.__call__.assert_called_once_with(
+            [], project="manila", version=wsgi.version.version_string())
