@@ -727,14 +727,32 @@ class LVMShareDriverTestCase(test.TestCase):
             'access_level': 'ro',
         }]
 
+        helper = self._driver._helpers[self.snapshot['share']['share_proto']]
+        helper.update_access.return_value = {}
+
         self._driver.snapshot_update_access(self._context, self.snapshot,
                                             access_rules, add_rules,
                                             delete_rules)
 
-        (self._driver._helpers[self.snapshot['share']['share_proto']].
-            update_access.assert_called_once_with(
+        helper.update_access.assert_called_once_with(
             self.server, self.snapshot['name'],
-            access_rules, add_rules=add_rules, delete_rules=delete_rules))
+            access_rules, add_rules=add_rules, delete_rules=delete_rules)
+
+    def test_snapshot_update_access_rejected_rule(self):
+        access_rules = [{
+            'access_type': 'ip',
+            'access_to': '1.1.1.1',
+            'access_level': 'ro',
+        }]
+
+        helper = self._driver._helpers[self.snapshot['share']['share_proto']]
+        helper.update_access.return_value = {
+            'fake-rule-id': {'state': const.ACCESS_STATE_ERROR}}
+
+        self.assertRaises(
+            exception.ShareBackendException,
+            self._driver.snapshot_update_access, self._context,
+            self.snapshot, access_rules, access_rules, [])
 
     @mock.patch.object(timeutils, 'utcnow', mock.Mock(
                        return_value='fake_date'))

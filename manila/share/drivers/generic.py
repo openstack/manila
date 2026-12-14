@@ -898,10 +898,11 @@ class GenericShareDriver(driver.ExecuteMixin, driver.ShareDriver):
                updated. access_rules already contains these rules.
         :param share_server: None or Share server model
         """
-        self._get_helper(share).update_access(share_server['backend_details'],
-                                              share['name'], access_rules,
-                                              add_rules=add_rules,
-                                              delete_rules=delete_rules)
+        return self._get_helper(share).update_access(
+            share_server['backend_details'],
+            share['name'], access_rules,
+            add_rules=add_rules,
+            delete_rules=delete_rules)
 
     def _get_helper(self, share):
         helper = self._helpers.get(share['share_proto'])
