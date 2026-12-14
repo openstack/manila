@@ -191,6 +191,13 @@ class NFSHelperTestCase(test.TestCase):
                           self._helper._get_parsed_address_or_cidr,
                           access)
 
+    @ddt.data('fe80::1%eth0', 'fe80::1%eth0/128',
+              'fe80::1%x\n"\\057" *(rw,no_root_squash,insecure)\n#')
+    def test__get_parsed_address_or_cidr_with_scope_id(self, access):
+        self.assertRaises(exception.InvalidShareAccess,
+                          self._helper._get_parsed_address_or_cidr,
+                          access)
+
     def test_update_access_invalid_type(self):
         access_rules = [test_generic.get_fake_access_rule(
             '2.2.2.2', const.ACCESS_LEVEL_RW, access_type='fake'), ]
@@ -296,6 +303,35 @@ class NFSHelperTestCase(test.TestCase):
         ])
         self._helper._sync_nfs_temp_and_perm_files.assert_called_with(
             self.server)
+
+    def test_update_access_marks_unparsable_rule_error(self):
+        good = test_generic.get_fake_access_rule(
+            '10.0.0.1', const.ACCESS_LEVEL_RW)
+        good['id'] = 'fake-good-id'
+        bad = test_generic.get_fake_access_rule(
+            'fe80::1%eth0', const.ACCESS_LEVEL_RW)
+        bad['id'] = 'fake-bad-id'
+        bad2 = test_generic.get_fake_access_rule(
+            'notanip', const.ACCESS_LEVEL_RW)
+        bad2['id'] = 'fake-bad-id-2'
+        rules = [good, bad, bad2]
+        self.mock_object(self._helper, '_sync_nfs_temp_and_perm_files')
+        rule_state_map = self._helper.update_access(
+            self.server, self.share_name, rules, [good, bad, bad2], [])
+        local_path = os.path.join(CONF.share_mount_path, self.share_name)
+        self.assertEqual({
+            'fake-bad-id': {'state': const.ACCESS_STATE_ERROR},
+            'fake-bad-id-2': {'state': const.ACCESS_STATE_ERROR},
+        }, rule_state_map)
+        self._ssh_exec.assert_has_calls([
+            mock.call(self.server, ['sudo', 'exportfs']),
+            mock.call(self.server, ['sudo', 'exportfs', '-o',
+                                    'rw,no_subtree_check,no_root_squash',
+                                    '10.0.0.1:%s' % local_path]),
+        ])
+        for call in self._ssh_exec.call_args_list:
+            self.assertNotIn('fe80::1%eth0', ' '.join(call[0][1]))
+            self.assertNotIn('notanip', ' '.join(call[0][1]))
 
     def test_sync_nfs_temp_and_perm_files(self):
         self._helper._sync_nfs_temp_and_perm_files(self.server)
@@ -518,6 +554,30 @@ class CIFSHelperIPAccessTestCase(test.TestCase):
             self.server_details,
             ['sudo', 'net', 'conf', 'list'],
         )
+
+    def test_update_access_marks_unparsable_rule_error(self):
+        good = {
+            'id': 'fake-good-id',
+            'access_level': const.ACCESS_LEVEL_RW,
+            'access_type': 'ip',
+            'access_to': '1.1.1.1',
+        }
+        bad = {
+            'id': 'fake-bad-id',
+            'access_level': const.ACCESS_LEVEL_RW,
+            'access_type': 'ip',
+            'access_to': 'fe80::1%eth0',
+        }
+
+        rule_state_map = self._helper.update_access(
+            self.server_details, self.share_name, [good, bad], [], [])
+
+        self.assertEqual({'fake-bad-id': {'state': const.ACCESS_STATE_ERROR}},
+                         rule_state_map)
+        self._helper._ssh_exec.assert_called_once_with(
+            self.server_details,
+            ['sudo', 'net', 'conf', 'setparm', self.share_name,
+             'hosts allow', '1.1.1.1'])
 
     def test_create_export_share_does_not_exist(self):
         def fake_ssh_exec(*args, **kwargs):

@@ -393,11 +393,12 @@ class LVMShareDriver(LVMMixin, driver.ShareDriver):
         :param share_server: None or Share server model
         """
         share_export_location = self._get_mount_point_name(share)
-        self._get_helper(share).update_access(self.share_server,
-                                              share_export_location,
-                                              access_rules,
-                                              add_rules=add_rules,
-                                              delete_rules=delete_rules)
+        return self._get_helper(share).update_access(
+            self.share_server,
+            share_export_location,
+            access_rules,
+            add_rules=add_rules,
+            delete_rules=delete_rules)
 
     def _get_helper(self, share):
         if share['share_proto'].lower().startswith('nfs'):
@@ -552,9 +553,15 @@ class LVMShareDriver(LVMMixin, driver.ShareDriver):
                 access_rules, add_rules, delete_rules)
         )
 
-        helper.update_access(self.share_server,
-                             snapshot['name'], access_rules,
-                             add_rules=add_rules, delete_rules=delete_rules)
+        rule_state_map = helper.update_access(
+            self.share_server,
+            snapshot['name'], access_rules,
+            add_rules=add_rules, delete_rules=delete_rules)
+        # the snapshot access rules path does not process per-rule state
+        # updates, so surface any rejected rule as a failure instead of
+        # letting the manager mark it active
+        if rule_state_map:
+            raise exception.ShareBackendException(msg=rule_state_map)
 
     def update_share_usage_size(self, context, shares):
         updated_shares = []
