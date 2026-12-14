@@ -230,7 +230,13 @@ class NFSHelper(NASHelperBase):
         out, __ = self._ssh_exec(server, ['sudo', 'exportfs'])
         hosts = self.get_host_list(out, local_path)
         for host in hosts:
-            parsed_host = self._get_parsed_address_or_cidr(host)
+            try:
+                parsed_host = self._get_parsed_address_or_cidr(host)
+            except (exception.InvalidShareAccess, ValueError):
+                LOG.warning("Skipping un-export of unparsable host "
+                            "%(host)s from %(path)s",
+                            {'host': host, 'path': local_path})
+                continue
             try:
                 self._ssh_exec(server, ['sudo', 'exportfs', '-u',
                                         ':'.join((parsed_host, local_path))])
@@ -257,6 +263,7 @@ class NFSHelper(NASHelperBase):
         local_path = os.path.join(self.configuration.share_mount_path,
                                   share_name)
         out, err = self._ssh_exec(server, ['sudo', 'exportfs'])
+        rule_state_map = {}
         # Recovery mode
         if not (add_rules or delete_rules):
 
@@ -266,14 +273,27 @@ class NFSHelper(NASHelperBase):
 
             hosts = self.get_host_list(out, local_path)
             for host in hosts:
-                parsed_host = self._get_parsed_address_or_cidr(host)
+                try:
+                    parsed_host = self._get_parsed_address_or_cidr(host)
+                except (exception.InvalidShareAccess, ValueError):
+                    LOG.warning("Skipping un-export of unparsable host "
+                                "%(host)s from %(path)s",
+                                {'host': host, 'path': local_path})
+                    continue
                 self._ssh_exec(server, ['sudo', 'exportfs', '-u',
                                         ':'.join((parsed_host, local_path))])
             self._sync_nfs_temp_and_perm_files(server)
             for access in access_rules:
+                try:
+                    access_to = self._get_parsed_address_or_cidr(
+                        access['access_to'])
+                except (exception.InvalidShareAccess, ValueError):
+                    rule_state_map[access['id']] = {
+                        'state': const.ACCESS_STATE_ERROR}
+                    LOG.warning("Skipping unparsable access rule to %(to)s",
+                                {'to': access['access_to']})
+                    continue
                 rules_options = '%s,no_subtree_check,no_root_squash'
-                access_to = self._get_parsed_address_or_cidr(
-                    access['access_to'])
                 self._ssh_exec(
                     server,
                     ['sudo', 'exportfs', '-o',
@@ -301,8 +321,17 @@ class NFSHelper(NASHelperBase):
                                     'type': access['access_type'],
                                     'to': access['access_to']})
                     continue
-                access_to = self._get_parsed_address_or_cidr(
-                    access['access_to'])
+                try:
+                    access_to = self._get_parsed_address_or_cidr(
+                        access['access_to'])
+                except (exception.InvalidShareAccess, ValueError):
+                    # the rule is deleted from the database after the
+                    # driver call regardless of its state
+                    rule_state_map[access['id']] = {
+                        'state': const.ACCESS_STATE_ERROR}
+                    LOG.warning("Skipping removal of unparsable access "
+                                "rule to %(to)s", {'to': access['access_to']})
+                    continue
                 try:
                     self._ssh_exec(server, ['sudo', 'exportfs', '-u',
                                             ':'.join((access_to, local_path))])
@@ -318,8 +347,15 @@ class NFSHelper(NASHelperBase):
             if delete_rules:
                 self._sync_nfs_temp_and_perm_files(server)
             for access in add_rules:
-                access_to = self._get_parsed_address_or_cidr(
-                    access['access_to'])
+                try:
+                    access_to = self._get_parsed_address_or_cidr(
+                        access['access_to'])
+                except (exception.InvalidShareAccess, ValueError):
+                    rule_state_map[access['id']] = {
+                        'state': const.ACCESS_STATE_ERROR}
+                    LOG.warning("Skipping unparsable access rule to %(to)s",
+                                {'to': access['access_to']})
+                    continue
                 found_item = re.search(
                     re.escape(local_path) + r'[\s\n]*' + re.escape(access_to),
                     out)
@@ -339,10 +375,17 @@ class NFSHelper(NASHelperBase):
                          ':'.join((access_to, local_path))])
             if add_rules:
                 self._sync_nfs_temp_and_perm_files(server)
+        return rule_state_map
 
     @staticmethod
     def _get_parsed_address_or_cidr(access_to):
         network = ipaddress.ip_network(str(access_to))
+        # ipaddress keeps an IPv6 scope id, which can carry almost any
+        # character, in the address string; refuse it rather than write
+        # attacker-controlled input into exports files.
+        if network.version == 6 and '%' in str(access_to):
+            raise exception.InvalidShareAccess(
+                reason=_("Scope ids are not allowed in IPv6 addresses."))
         mask_length = network.prefixlen
         address = str(network.network_address)
         if mask_length == 0:
@@ -530,13 +573,32 @@ class CIFSHelperIPAccess(CIFSHelperBase):
         used.
         """
         hosts = []
+        rule_state_map = {}
 
         self.validate_access_rules(
             access_rules, ('ip',), (const.ACCESS_LEVEL_RW,))
 
         for access in access_rules:
+            try:
+                self._validate_ip_address_charset(access['access_to'])
+            except exception.InvalidShareAccess:
+                rule_state_map[access['id']] = {
+                    'state': const.ACCESS_STATE_ERROR}
+                LOG.warning("Skipping unparsable access rule to %(to)s",
+                            {'to': access['access_to']})
+                continue
             hosts.append(access['access_to'])
         self._set_allow_hosts(server, hosts, share_name)
+        return rule_state_map
+
+    @staticmethod
+    def _validate_ip_address_charset(access_to):
+        # A valid address or network contains only hex digits, dots, colons
+        # and slashes; anything else could inject into the samba
+        # configuration written by this helper.
+        if not re.fullmatch(const.IP_ACCESS_RULE_PATTERN, str(access_to)):
+            raise exception.InvalidShareAccess(
+                reason=_("Invalid characters in the ip access rule."))
 
     def _get_allow_hosts(self, server, share_name):
         (out, _) = self._ssh_exec(server, ['sudo', 'net', 'conf', 'getparm',
