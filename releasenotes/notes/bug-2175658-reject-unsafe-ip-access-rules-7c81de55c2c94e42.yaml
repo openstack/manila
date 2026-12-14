@@ -1,0 +1,15 @@
+---
+security:
+  - |
+    Fixed `LP#2175658 <https://bugs.launchpad.net/manila/+bug/2175658>`_:
+    IP access rules are now validated against a strict character class;
+    in particular, IPv6 addresses with a scope id (such as
+    ``fe80::1%eth0``) are rejected. Since Python 3.9, the ``ipaddress``
+    module accepts scope ids containing nearly any character, including
+    newlines and quotes. A crafted scope id in an ``ip`` access rule
+    could be written verbatim into exports files by the LVM and generic
+    share drivers, letting a project member inject an export entry that
+    exported the root file system of the machine serving the share,
+    read-write, with ``no_root_squash``, to every client, leading to
+    full compromise of that machine. Scope ids have never been
+    meaningful in access rules, so no legitimate rule is affected.

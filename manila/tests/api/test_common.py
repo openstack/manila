@@ -259,19 +259,28 @@ class MiscFunctionsTest(test.TestCase):
         common.validate_access(access_type=access_type, access_to=access_to,
                                enable_ceph=ceph, enable_ipv6=enable_ipv6)
 
-    @ddt.data(['ip', 'alice', False], ['ip', '1.1.1.0/10/12', False],
-              ['ip', '255.255.255.265', False], ['ip', '1.1.1.0/34', False],
-              ['cert', '', False], ['cephx', 'client.alice', True],
-              ['group', 'alice', True], ['cephx', 'alice', False],
-              ['cephx', '', True], ['user', 'bob/', False],
-              ['user', 'group<>', False], ['user', '+=*?group', False],
-              ['ip', '1001::1001/256', False],
-              ['ip', '1001:1001/256', False],)
+    @ddt.data(['ip', 'alice', False, False],
+              ['ip', '1.1.1.0/10/12', False, True],
+              ['ip', '255.255.255.265', False, True],
+              ['ip', '1.1.1.0/34', False, True],
+              ['cert', '', False, True], ['cephx', 'client.alice', True, True],
+              ['group', 'alice', True, True], ['cephx', 'alice', False, True],
+              ['cephx', '', True, True], ['user', 'bob/', False, True],
+              ['user', 'group<>', False, True],
+              ['user', '+=*?group', False, True],
+              ['ip', '1001::1001/256', False, True],
+              ['ip', '1001:1001/256', False, True],
+              ['ip', 'fe80::1%eth0', False, True],
+              ['ip', 'fe80::1%eth0/128', False, True],
+              ['ip', 'fe80::1%x\n"\\057" *(rw,no_root_squash,insecure)\n#',
+               False, True],
+              ['ip', '1.2.3.4;id', False, True],)
     @ddt.unpack
-    def test_validate_access_exception(self, access_type, access_to, ceph):
+    def test_validate_access_exception(self, access_type, access_to, ceph,
+                                       enable_ipv6):
         self.assertRaises(webob.exc.HTTPBadRequest, common.validate_access,
                           access_type=access_type, access_to=access_to,
-                          enable_ceph=ceph)
+                          enable_ceph=ceph, enable_ipv6=enable_ipv6)
 
     def test_validate_public_share_policy_no_is_public(self):
         api_params = {'foo': 'bar', 'clemson': 'tigers'}
