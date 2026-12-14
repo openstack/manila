@@ -102,6 +102,11 @@ ACCESS_RULES_STATES = (
     ACCESS_STATE_ERROR,
     ACCESS_STATE_DELETED,
 )
+
+# A valid address or network in an ip access rule contains only
+# hexadecimal digits, dots, colons and slashes.
+IP_ACCESS_RULE_PATTERN = r'[0-9A-Fa-f.:/]+'
+
 # Share and share server migration task states
 TASK_STATE_MIGRATION_STARTING = 'migration_starting'
 TASK_STATE_MIGRATION_IN_PROGRESS = 'migration_in_progress'

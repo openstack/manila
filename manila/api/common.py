@@ -519,6 +519,12 @@ def validate_cephx_id(cephx_id):
 
 
 def validate_ip(access_to, enable_ipv6):
+    # A valid address or network contains only hex digits, dots, colons
+    # and slashes; refuse anything else, notably an IPv6 scope id, which
+    # ipaddress accepts with arbitrary characters since CPython 3.9.
+    if not re.fullmatch(constants.IP_ACCESS_RULE_PATTERN, str(access_to)):
+        raise webob.exc.HTTPBadRequest(
+            explanation=_("Invalid characters in the ip access rule."))
     try:
         if enable_ipv6:
             validator = ipaddress.ip_network
