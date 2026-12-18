@@ -6105,6 +6105,75 @@ class NetAppFileStorageLibraryTestCase(test.TestCase):
         result = self.library._unmount_orig_active_replica(fake.SHARE)
         self.assertIsNone(result)
 
+    @ddt.data(False, True)
+    def test_get_replica_info(self, is_flexgroup):
+        extra_specs = {'dedupe': 'true'}
+        remapped_specs = {'netapp:dedup': 'true'}
+        provisioning_options = {'dedup_enabled': True}
+        mock_client = mock.Mock()
+        mock_dm_session = mock.Mock()
+        mock_dm_session.get_vserver_from_share.return_value = fake.VSERVER1
+        mock_get_extra_specs = self.mock_object(
+            share_types, 'get_extra_specs_from_share',
+            mock.Mock(return_value=extra_specs))
+        mock_remap = self.mock_object(
+            self.library, '_remap_standard_boolean_extra_specs',
+            mock.Mock(return_value=remapped_specs))
+        mock_get_prov_opts = self.mock_object(
+            self.library, '_get_provisioning_options',
+            mock.Mock(return_value=provisioning_options))
+        self.mock_object(self.library, '_get_backend_share_name',
+                         mock.Mock(return_value=fake.SHARE_NAME))
+        mock_get_client = self.mock_object(
+            data_motion, 'get_client_for_backend',
+            mock.Mock(return_value=mock_client))
+        self.mock_object(self.library, '_is_flexgroup_pool',
+                         mock.Mock(return_value=is_flexgroup))
+        self.mock_object(self.library, '_get_flexgroup_aggregate_list',
+                         mock.Mock(return_value=fake.FLEXGROUP_POOL_AGGR))
+        result = self.library._get_replica_info(fake.SHARE, mock_dm_session)
+        expected_aggregate = (fake.FLEXGROUP_POOL_AGGR if is_flexgroup
+                              else fake.POOL_NAME)
+        expected = {
+            'client': mock_client,
+            'aggregate': expected_aggregate,
+            'name': fake.SHARE_NAME,
+            'provisioning_options': provisioning_options,
+        }
+        self.assertEqual(expected, result)
+        mock_get_extra_specs.assert_called_once_with(fake.SHARE)
+        mock_remap.assert_called_once_with(extra_specs)
+        # Provisioning options must be built from the remapped specs
+        mock_get_prov_opts.assert_called_once_with(remapped_specs)
+        mock_get_client.assert_called_once_with(
+            fake.BACKEND_NAME, vserver_name=fake.VSERVER1)
+
+    def test_get_replica_info_standard_extra_specs_honored(self):
+        """Regression test: standard extra specs must not be ignored."""
+        extra_specs = {
+            'dedupe': 'true',
+            'compression': 'true',
+            'thin_provisioning': 'true',
+            'netapp:hide_snapdir': 'true',
+        }
+        mock_client = mock.Mock()
+        mock_dm_session = mock.Mock()
+        mock_dm_session.get_vserver_from_share.return_value = fake.VSERVER1
+        self.mock_object(share_types, 'get_extra_specs_from_share',
+                         mock.Mock(return_value=extra_specs))
+        self.mock_object(self.library, '_get_backend_share_name',
+                         mock.Mock(return_value=fake.SHARE_NAME))
+        self.mock_object(data_motion, 'get_client_for_backend',
+                         mock.Mock(return_value=mock_client))
+        self.mock_object(self.library, '_is_flexgroup_pool',
+                         mock.Mock(return_value=False))
+        result = self.library._get_replica_info(fake.SHARE, mock_dm_session)
+        provisioning_options = result['provisioning_options']
+        self.assertTrue(provisioning_options['dedup_enabled'])
+        self.assertTrue(provisioning_options['compression_enabled'])
+        self.assertTrue(provisioning_options['thin_provisioned'])
+        self.assertTrue(provisioning_options['hide_snapdir'])
+
     @ddt.data({'extra_specs': {'netapp:snapshot_policy': 'none'},
                'have_cluster_creds': True},
               {'extra_specs': {'netapp:snapshot_policy': 'none'},
